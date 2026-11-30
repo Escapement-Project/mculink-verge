@@ -85,7 +85,7 @@ static uint32_t trigger_ticks;
 static uint32_t hold_due;
 static uint32_t hold_to_next;
 
-#define ENERGY_CONTROL_POLLS 1000000U
+#define ENERGY_STOP_POLLS 1000000U
 static bool pins_ready;
 static bool controls_ready;
 static bool inputmux_ready;
@@ -618,29 +618,19 @@ static uint32_t control_request(bool quiet) {
     return requested;
 }
 
-static bool capture_quiet(bool quiet) {
+/** Take the capture state from CPU 0 (quiet) or hand it back, and wait for CPU 0's loop to answer.
+ *  The wait has no bound: the loop answers first thing in every pass (energy_control_task), so only
+ *  a CPU 0 that has stopped never answers, and USB has stopped with it. */
+static void capture_quiet(bool quiet) {
     // A pause inside a start, calibrating at boot, or reading the supply after a stop: this core
-    // holds the state already. It asks only when CPU 0 has it, so a request withdrawn below goes
-    // back to where the state was.
-    uint32_t const current = dap_shared.energy_control_request;
-    if (quiet && ((current & DAP_ENERGY_QUIET_FLAG) != 0U) && (dap_shared.energy_control_ack == current)) {
-        return true;
+    // holds the state already, and asking again would only wait a pass of CPU 0's loop.
+    if (quiet && ((dap_shared.energy_control_request & DAP_ENERGY_QUIET_FLAG) != 0U)) {
+        return;
     }
     uint32_t const requested = control_request(quiet);
-    for (uint32_t i = 0U; i < ENERGY_CONTROL_POLLS; i++) {
-        if (dap_shared.energy_control_ack == requested) {
-            __DMB();
-            return true;
-        }
+    while (dap_shared.energy_control_ack != requested) {
     }
-    dap_shared.energy_dma_error = 1U;
-    if (quiet) {
-        // Withdrawn: a loop that comes back late would echo it and leave the state, and any stream
-        // open in it, to this core, which has given up. CPU 0 keeps the state it had, and its loop
-        // ends the stream (src/verge_aux.c).
-        (void)control_request(false);
-    }
-    return false;
+    __DMB();
 }
 
 static void capture_stream_begin(struct energy_integration* energy) {
@@ -669,7 +659,7 @@ static void capture_stream_begin(struct energy_integration* energy) {
     (void)energy_stream_begin(stream, &header);
 }
 
-__attribute__((noinline)) static bool energy_capture_start(bool new_session) {
+__attribute__((noinline)) static void energy_capture_start(bool new_session) {
     struct energy_integration* const energy = integration();
     actual_rate_hz = timer_effective_rate(requested_rate_hz);
     capture_ring_init(segment_words(actual_rate_hz));
@@ -720,8 +710,8 @@ __attribute__((noinline)) static bool energy_capture_start(bool new_session) {
     stamp_init();
     struct energy_stream* const stream = &energy->stream;
     if (new_session) {
-        // CPU 0's loop ends a stream it finds with a failure recorded, so the last capture's has to
-        // go before the handback. A handback that fails records its own.
+        // CPU 0's loop answers stream commands from the failure before it asks who holds the state
+        // (src/verge_aux.c), so the last capture's has to go before the handback.
         dap_shared.energy_dma_error = 0U;
         __DMB();
         energy_stream_end(stream, ENERGY_STREAM_END_RESTARTED, energy->decoder.sequence);
@@ -738,17 +728,7 @@ __attribute__((noinline)) static bool energy_capture_start(bool new_session) {
     INPUTMUX->DMA0_REQ_ENA_SET = ENERGY_DMA_MASK;
     LPADC_EnableFIFO0WatermarkDMA(ADC0, true);
 
-    if (!capture_quiet(false)) {
-        // The release stays asked for, so CPU 0 may take the state at any moment: take it back
-        // first. If that fails too, CPU 0 keeps it, and its loop ends the stream (src/verge_aux.c).
-        if (capture_quiet(true)) {
-            stream->timeline_pending = false;
-            // The capture never ran, so its edges have no times.
-            stream->edge_mask = 0U;
-            energy_stream_end(stream, ENERGY_STREAM_END_FAULT, energy->decoder.sequence);
-        }
-        return false;
-    }
+    capture_quiet(false);
     if (new_session) {
         energy->capture_id_sequence++;
         __DMB();
@@ -776,7 +756,6 @@ __attribute__((noinline)) static bool energy_capture_start(bool new_session) {
     uint32_t ticks = 0U;
     uint32_t const started = timer_start(requested_rate_hz, &ticks);
     energy_stream_timeline_run(stream, new_session, ENERGY_TIMER_HZ, ticks, started);
-    return true;
 }
 
 __attribute__((noinline)) bool energy_monitor_pause(void) {
@@ -791,7 +770,7 @@ __attribute__((noinline)) bool energy_monitor_pause(void) {
         __DSB();
         uint32_t adc_polls = 0U;
         while ((ADC0->STAT & ADC_STAT_ADC_ACTIVE_MASK) != 0U) {
-            if (++adc_polls == ENERGY_CONTROL_POLLS) {
+            if (++adc_polls == ENERGY_STOP_POLLS) {
                 dap_shared.energy_dma_error = 1U;
                 return false;
             }
@@ -801,16 +780,14 @@ __attribute__((noinline)) bool energy_monitor_pause(void) {
         DMA0->COMMON[0].ENABLECLR = ENERGY_DMA_MASK;
         uint32_t polls = 0U;
         while ((DMA0->COMMON[0].BUSY & ENERGY_DMA_MASK) != 0U) {
-            if (++polls == ENERGY_CONTROL_POLLS) {
+            if (++polls == ENERGY_STOP_POLLS) {
                 dap_shared.energy_dma_error = 1U;
                 return false;
             }
         }
         DMA0->COMMON[0].INTENCLR = ENERGY_DMA_MASK;
     }
-    if (!capture_quiet(true)) {
-        return false;
-    }
+    capture_quiet(true);
     if (!integration()->running) {
         return true;
     }
@@ -851,7 +828,7 @@ __attribute__((noinline)) bool energy_monitor_hold(void) {
     hold_due = stopped + hold_to_next;
     __DSB();
     // The conversion under way, and DMA0's reads of what it leaves at the FIFO's watermark.
-    for (uint32_t polls = 0U; polls < ENERGY_CONTROL_POLLS; polls++) {
+    for (uint32_t polls = 0U; polls < ENERGY_STOP_POLLS; polls++) {
         if (((ADC0->STAT & ADC_STAT_ADC_ACTIVE_MASK) == 0U) && ((DMA0->COMMON[0].BUSY & ENERGY_DMA_MASK) == 0U)) {
             break;
         }
@@ -878,7 +855,8 @@ bool energy_monitor_resume(void) {
     if (dap_shared.energy_dma_error != 0U) {
         return false;
     }
-    return energy_capture_start(false);
+    energy_capture_start(false);
+    return true;
 }
 
 /** Calibration opens J9, so it runs again only when the last one failed or CURR_RANGE_SET reads
@@ -900,12 +878,9 @@ __attribute__((noinline)) void energy_monitor_calibrate(void) {
     if (!dap_shared.energy_available) {
         return;
     }
-    // CPU 1 starts before CPU 0 brings USB up and enters its loop, so take the state with no bound
-    // on the wait. Each conversion's pause then finds it held and asks nothing (capture_quiet).
-    uint32_t const requested = control_request(true);
-    while (dap_shared.energy_control_ack != requested) {
-    }
-    __DMB();
+    // CPU 1 starts before CPU 0 enters its loop, so this waits for that too. Each conversion's pause
+    // then finds the state held and asks nothing.
+    capture_quiet(true);
     pins_init();
     if (target_sense_adc_init() == TARGET_SENSE_OK) {
         (void)calibrate_for_setting();
@@ -958,11 +933,7 @@ energy_monitor_status_t energy_monitor_start(uint32_t rate_hz) {
         return ENERGY_MONITOR_ADC_ERROR;
     }
     request_rate(rate_hz);
-    if (!energy_capture_start(true)) {
-        request_rate(0U);
-        actual_rate_hz = 0U;
-        return ENERGY_MONITOR_DMA_ERROR;
-    }
+    energy_capture_start(true);
     capture_counter++;
     return ENERGY_MONITOR_OK;
 }

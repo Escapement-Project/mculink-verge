@@ -461,9 +461,11 @@ def check_control(c, elf0, elf1, symbols0, symbols1, offsets0, offsets1, layout)
     probe.call("energy_control_task")
     c.check(probe.uc.reg_read(UC_ARM_REG_PRIMASK) == 1, "energy service changed caller IRQ mask")
 
-    # Run CPU1's actual pause with absent/stale acknowledgements and a stuck DMA channel.
-    for label, request, ack, busy in (("absent ack", 0, 0, 0), ("stale quiet ack", 4, 3, 0),
-                                       ("DMA busy", 0, 0, ENERGY_MASK)):
+    # Run CPU1's actual pause with no acknowledgement and with a stuck DMA channel. Without an
+    # acknowledgement it waits, touching nothing, for all of a 20M-instruction budget, four times
+    # what a million polls take; a DMA channel that stays busy fails it within its own bound.
+    for label, busy in (("absent ack", 0), ("DMA busy", ENERGY_MASK)):
+        waits = busy == 0
         cpu1 = machine(elf1, symbols1)
         dma1 = Dma(cpu1)
         cpu1.uc.mem_write(cpu1.sym["identity_initialized"], b"\x01")
@@ -472,15 +474,18 @@ def check_control(c, elf0, elf1, symbols0, symbols1, offsets0, offsets1, layout)
         energy.put("running", 1, 1)
         energy.put("decoder", 2, 1)  # the phase
         energy.put("stream.active", 1, 1)
-        for name, value, size in (("energy_available", 1, 1), ("energy_control_request", request, 4),
-                                  ("energy_control_ack", ack, 4), ("energy_accumulator_pj", 12345, 8),
+        for name, value, size in (("energy_available", 1, 1), ("energy_control_request", 0, 4),
+                                  ("energy_control_ack", 0, 4), ("energy_accumulator_pj", 12345, 8),
                                   ("energy_accumulator_pairs", 123, 8)):
             cpu1.uc.mem_write(base + offsets1[name], value.to_bytes(size, "little"))
         dma1.set(0x38, busy)
         dma1.set(0x58, ENERGY_MASK)
-        result = cpu1.call("energy_monitor_pause")
-        c.check(cpu1.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC and result == 0,
-                f"{label}: pause did not fail within its bound")
+        result = cpu1.call("energy_monitor_pause", timeout_insns=20_000_000 if waits else 50_000_000)
+        returned = cpu1.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC
+        if waits:
+            c.check(not returned, f"{label}: pause returned {result} without CPU 0's acknowledgement")
+        else:
+            c.check(returned and result == 0, f"{label}: pause did not fail within its bound")
         c.check(energy.get("running", 1) == 1 and energy.get("decoder", 1) == 2,
                 f"{label}: capture state reused without ownership")
         c.check(not any(offset == 0x78 for offset, _ in dma1.writes) and dma1.get(0x58) == ENERGY_MASK,
@@ -489,25 +494,26 @@ def check_control(c, elf0, elf1, symbols0, symbols1, offsets0, offsets1, layout)
                 f"{label}: FIFO reset before ownership")
         c.check(bytes(cpu1.uc.mem_read(base + offsets1["energy_accumulator_pj"], 8)) == struct.pack("<Q", 12345),
                 f"{label}: old total lost")
-        c.check(bytes(cpu1.uc.mem_read(base + offsets1["energy_dma_error"], 1)) == b"\x01",
-                f"{label}: failure not latched")
-        # A loop that comes back late echoes the last request (energy_control_task). That has to
-        # leave the state with CPU 0, whose loop then ends the stream (stream_fault,
-        # src/verge_aux.c).
+        failed = bytes(cpu1.uc.mem_read(base + offsets1["energy_dma_error"], 1)) == b"\x01"
         last = int.from_bytes(cpu1.uc.mem_read(base + offsets1["energy_control_request"], 4), "little")
-        c.check(last & 1 == 0, f"{label}: a failed pause left quiet asked for ({last:#x}); a late loop would hand"
-                               " the state, and its open stream, to a core that has given up")
-        if label == "absent ack":
+        if waits:
+            c.check(not failed and last & 1 == 1,
+                    f"{label}: while waiting, failure {failed} and request {last:#x}; wanted quiet asked, no failure")
+        else:
+            # The pause never asked, so the state stays with CPU 0, whose loop ends the stream.
+            c.check(failed and last & 1 == 0, f"{label}: failure {failed} and request {last:#x}")
+            # A start and a stop that cannot take the state answer 7 and keep the total.
+            counter = bytes(cpu1.uc.mem_read(cpu1.sym["capture_counter"], 8))
             reply = cpu1.command(bytes([0x90, 0]) + u32(1000))
-            c.check(len(reply) == 7 and reply[2] == 7, "start did not report missing ownership")
+            c.check(len(reply) == 7 and reply[2] == 7, f"{label}: start answered {reply.hex()}")
             reply = cpu1.command(bytes([0x90, 2]))
-            c.check(len(reply) == 3 and reply[2] == 7, "stop did not report missing ownership")
-            c.check(bytes(cpu1.uc.mem_read(base + offsets1["energy_accumulator_pj"], 8)) == struct.pack("<Q", 12345),
-                    "failed start/stop reset the retained total")
+            c.check(len(reply) == 3 and reply[2] == 7, f"{label}: stop answered {reply.hex()}")
+            c.check(bytes(cpu1.uc.mem_read(base + offsets1["energy_accumulator_pj"], 8)) == struct.pack("<Q", 12345)
+                    and bytes(cpu1.uc.mem_read(cpu1.sym["capture_counter"], 8)) == counter,
+                    f"{label}: a failed start or stop reset the total or used a capture number")
 
-    # A pause while CPU 1 holds the state already, as a start's calibration makes after the start's
-    # own pause: it must not ask again. Unanswered, a second request would time out and be
-    # withdrawn, handing CPU 0 the state and the stream CPU 1 goes on writing.
+    # A pause while CPU 1 holds the state already, as each of a calibration's conversions makes: it
+    # does not ask again, which would only wait a pass of CPU 0's loop.
     held = machine(elf1, symbols1)
     Dma(held)
     held_base = held.sym["dap_shared"]
@@ -549,7 +555,8 @@ def check_control(c, elf0, elf1, symbols0, symbols1, offsets0, offsets1, layout)
     c.check(any(offset == 0x78 for offset, _ in dma1.writes) and
             int.from_bytes(cpu1.uc.mem_read(ADC_BASE + 0x10, 4), "little") & 0x100 != 0,
             "acknowledged pause did not stop/reset capture")
-    c.note(f"energy quiet admission across {len(trace)} IRQ instructions, SWO isolation and bounded ownership failures")
+    c.note(f"energy quiet admission across {len(trace)} IRQ instructions, SWO isolation, a pause that waits for"
+           " ownership touching nothing, and a stuck DMA channel's bounded failure")
 
 
 CTIMER2_BASE = 0x40028000
@@ -647,6 +654,12 @@ FIXTURE_RATE = 15000
 SEGMENT = 512
 FIXTURE_SCALE = (1 << 32) // FIXTURE_RATE
 DIVIDER_NA_PER_MV_Q16 = (65536 * 1_000_000 + 330_000) // 660_000
+
+
+def capture_start(probe, new_session=1):
+    """Run CPU 1's start; whether it returned. It returns nothing: it cannot fail, only wait."""
+    probe.call("energy_capture_start", new_session)
+    return probe.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC
 
 
 def power_pw(voltage_code):
@@ -776,8 +789,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     for rate in rates:
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         local("requested_rate_hz", rate)
-        value = probe.call("energy_capture_start", 1)
-        c.check(value == 1 and probe.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC, "ADC configuration setup failed")
+        c.check(capture_start(probe), "ADC configuration setup failed")
         actual = int.from_bytes(probe.uc.mem_read(probe.sym["actual_rate_hz"], 4), "little")
         average = next(average for limit, average in limits if actual <= limit)
         words = tuple(int.from_bytes(adc.page[at:at + 4], "little") for at in range(0x100, 0x118, 4))
@@ -848,19 +860,19 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
 
         high = ranges == 1
         name = "high only" if high else "automatic"
-        c.check(probe.call("energy_capture_start", 1) == 1, f"{name}: start failed")
+        c.check(capture_start(probe), f"{name}: start failed")
         expect(high, name)
         # The other setting, asked for while this capture runs, waits for the next new start.
         c.check(probe.command(bytes([0x90, 14, 0 if high else 1]))[2] == 0, f"{name}: mode 14 refused")
         pause()
-        c.check(probe.call("energy_capture_start", 0) == 1, f"{name}: resume failed")
+        c.check(capture_start(probe, 0), f"{name}: resume failed")
         expect(high, f"{name}, resumed after mode 14 asked for the other")
         pause()
-        c.check(probe.call("energy_capture_start", 1) == 1, f"{name}: next start failed")
+        c.check(capture_start(probe), f"{name}: next start failed")
         expect(not high, f"{name}, the next start")
         # No mode 14 since: automatic.
         pause()
-        c.check(probe.call("energy_capture_start", 1) == 1, f"{name}: the start after failed")
+        c.check(capture_start(probe), f"{name}: the start after failed")
         expect(False, f"{name}, the start after with no mode 14")
         probe.uc.hook_del(pin_hook)
         probe.uc.hook_del(hook)
@@ -870,7 +882,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         local("current_calibrated", calibrated)
         local("high_floor_code", 100)
-        c.check(probe.call("energy_capture_start", 1) == 1, "under-range threshold: start failed")
+        c.check(capture_start(probe), "under-range threshold: start failed")
         threshold = probe.energy.get("under_range_code", 2)
         c.check(threshold == (164 if calibrated else 0),
                 f"{'calibrated' if calibrated else 'uncalibrated'}: under-range threshold {threshold}")
@@ -891,14 +903,14 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     for field, size in (("low_range", len(low)), ("high_range", len(high)), ("calibrated", 1), ("scale_q32", 8),
                         ("full_scale_mv", 4), ("rearm_below_na", 4), ("segment_words", 4), ("previous_known", 1)):
         probe.energy.write(field, bytes([0xee]) * size)
-    value = probe.call("energy_capture_start", 1)
+    c.check(capture_start(probe), "the start for the published tables failed")
     c.check(probe.energy.get("previous_known", 1) == 0, "a start kept a pair before it for the stand-in")
     actual = int.from_bytes(probe.uc.mem_read(probe.sym["actual_rate_hz"], 4), "little")
     published = (probe.energy.read("low_range", len(low)), probe.energy.read("high_range", len(high)),
                  probe.energy.get("calibrated", 1), probe.energy.get("scale_q32", 8),
                  probe.energy.get("full_scale_mv", 4), probe.energy.get("rearm_below_na", 4),
                  probe.energy.get("segment_words", 4))
-    c.check(value == 1 and published == (low, high, 1, (1 << 32) // actual, 3300, 400000, 16),
+    c.check(published == (low, high, 1, (1 << 32) // actual, 3300, 400000, 16),
             f"a start published {published[2:]} and {'the' if published[:2] == (low, high) else 'other'} tables")
     probe.uc.hook_del(hook)
     c.note("a start publishes CPU 1's tables and constants to CPU 0's integration")
@@ -909,7 +921,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     for rate in (7, 13, 1000, 99_999):
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         local("requested_rate_hz", rate)
-        c.check(probe.call("energy_capture_start", 1) == 1, f"{rate} pairs/s: the start failed")
+        c.check(capture_start(probe), f"{rate} pairs/s: the start failed")
         ticks = (150_000_000 + rate) // (2 * rate)
         scale = probe.energy.get("scale_q32", 8)
         c.check(scale == ((2 * ticks) << 32) // 150_000_000,
@@ -931,7 +943,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         return int.from_bytes(probe.uc.mem_read(0x40000000 + offset, 4), "little")
 
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
-    c.check(probe.call("energy_capture_start", 1) == 1, "the start for the timers' clocks failed")
+    c.check(capture_start(probe), "the start for the timers' clocks failed")
     timers = (syscon(0x274) & 7, syscon(0x27C) & 7)
     probe.uc.hook_del(hook)
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
@@ -1122,9 +1134,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
             "session sequence reset or an old partial tuple crossed restart")
     pause()
     total(codes + [32768])
-    # The actual startup routine resets a new session only after release succeeds.
-    value = probe.call("energy_capture_start", 1)
-    c.check(probe.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC and value == 1, "new capture setup failed")
+    # The actual startup routine resets a new session only once CPU 0 has taken the state back.
+    c.check(capture_start(probe), "new capture setup failed")
     total([])
     probe.uc.hook_del(hook)
 
@@ -1135,7 +1146,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         if rate != FIXTURE_RATE:
             local("requested_rate_hz", rate)
-            c.check(probe.call("energy_capture_start", 1) == 1, f"{rate} pairs/s: start failed")
+            c.check(capture_start(probe), f"{rate} pairs/s: start failed")
         segment = probe.energy.get("segment_words", 4)
         if not c.check(segment == size, f"{rate} pairs/s: segments of {segment} words, not {size}"):
             probe.uc.hook_del(hook)
@@ -1189,7 +1200,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         if rate != FIXTURE_RATE:
             local("requested_rate_hz", rate)
-            c.check(probe.call("energy_capture_start", 1) == 1, f"{rate} pairs/s: start failed")
+            c.check(capture_start(probe), f"{rate} pairs/s: start failed")
         put("energy_segments", get("energy_segments") + 2)
         written(0, pending=True)
         value = probe.call("energy_monitor_pause")
@@ -1237,18 +1248,23 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     total([32768])
     probe.uc.hook_del(hook)
     probe.uc.ctl_flush_tb()
-    value = probe.call("energy_capture_start", 1)
-    c.check(probe.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC and value == 0,
-            "failed new-session release was accepted")
+    # A new start whose handback CPU 0's loop never answers waits for it, for all of a budget four
+    # times what a million polls take, and the total, DMA and identity wait with it.
+    identity = probe.energy.read("capture_id", 24)
+    probe.call("energy_capture_start", 1, timeout_insns=20_000_000)
+    request = get("energy_control_request")
+    c.check(probe.uc.reg_read(UC_ARM_REG_PC) != RETURN_MAGIC and request & 1 == 0 and
+            get("energy_control_ack") != request, f"an unanswered start returned or asked {request:#x}")
     total([32768])
-    c.check(not any(offset == 0x20 for offset, _ in dma.writes), "failed start enabled DMA")
+    c.check(not any(offset == 0x20 for offset, _ in dma.writes) and probe.energy.read("capture_id", 24) == identity
+            and probe.energy.get("running", 1) == 0, "an unanswered start enabled DMA or published its capture")
 
     # A new start forgets the pair latest gave in the capture before, whose sequence was higher.
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
     feed([result(1, 32768), result(1, 1), result(2, 0)] * 2)
     written(6)
     before = probe.command(bytes([0x90, 1]))
-    c.check(probe.call("energy_capture_start", 1) == 1, "the second start failed")
+    c.check(capture_start(probe), "the second start failed")
     feed([result(1, 16384), result(1, 1), result(2, 0)])
     written(3)
     after = probe.command(bytes([0x90, 1]))
@@ -1289,7 +1305,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     for rate, size in ((1000, 16), (FIXTURE_RATE, 64)):
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         local("requested_rate_hz", rate)
-        c.check(probe.call("energy_capture_start", 1) == 1 and probe.energy.get("segment_words", 4) == size,
+        c.check(capture_start(probe) and probe.energy.get("segment_words", 4) == size,
                 f"{rate} pairs/s: start or segment size for the re-arm check")
         probe.energy.write("high_range", struct.pack("<4H7IB3x", 0, 65535, 0, 0, 0, 6553500, 0, 0, 100 << 16, 0, 0, 2))
         pairs = [(5000, False)] * 200
@@ -1376,7 +1392,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         for name, value, width in (("hold_segments", 7, 4), ("clean_segments", 3, 4), ("low_pairs", 2, 4),
                                    ("verdict_in", 5, 4), ("rearmed_in_band", 1, 1), ("in_band", 1, 1)):
             probe.energy.put(name, value, width)
-        c.check(probe.call("energy_capture_start", 1) == 1 and probe.energy.get("segment_words", 4) == size,
+        c.check(capture_start(probe) and probe.energy.get("segment_words", 4) == size,
                 f"{rate} pairs/s: start or segment size for the backoff check")
         short = max(2, (rate * 3 + 999) // 1000)
         verdict = max(1, (rate + 1999) // 2000)
@@ -1543,7 +1559,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     put("energy_dma_error", 1, 1)
     pause()
     local("requested_rate_hz", FIXTURE_RATE)
-    c.check(probe.call("energy_capture_start", 1) == 1, "new session after a failure did not start")
+    c.check(capture_start(probe), "new session after a failure did not start")
     # Without room between pairs, a down-switch takes the next pair's current.
     probe.energy.put("rearm_between_pairs", 0, 1)
     third = [(36000, 1000, True), (37000, 2000, True), (38000, 59000, False), (38500, 300, False), (39000, 3000, True),
@@ -1609,7 +1625,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         # Both halves' flags, as a capture that failed can leave them.
         dma.set(0x58, dma.get(0x58) | ENERGY_MASK)
         dma.set(0x60, ENERGY_MASK)
-        c.check(probe.call("energy_capture_start", 1) == 1, f"{fault}: new-session recovery failed")
+        c.check(capture_start(probe), f"{fault}: new-session recovery failed")
         c.check(dma.get(0x58) & ENERGY_MASK == 0 and dma.get(0x60) == 0, f"{fault}: a start left a flag up")
         total([])
         c.check(probe.command(bytes([0x90, 1]))[2] == 2 and probe.command(bytes([0x90, 3]))[2] == 2,
@@ -1696,7 +1712,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     c.note("energy partial/full/pending segments, FIFO tail, split tuples, Q32 carry and session resume/reset;"
            " each half's own flag, and a segment taken late, out of turn or overtaken during its read fails")
     check_stream(c, setup, result, offsets, local_symbols=symbols)
-    check_identity(c, setup, offsets)
+    check_identity(c, setup)
     from energy_lifecycle import check_sequences
     check_sequences(c, setup, result, FIXTURE_RATE)
 
@@ -1852,7 +1868,7 @@ def check_stream(c, setup, result, offsets, local_symbols):
         probe.uc.mem_write(CTIMER4_TC, u32(stamp))
         local("requested_rate_hz", FIXTURE_RATE)
         local("stream_on_start", int(streaming))
-        ok = probe.call("energy_capture_start", 1) == 1
+        ok = capture_start(probe)
         local("stream_on_start", 0)
         return ok
 
@@ -1912,7 +1928,7 @@ def check_stream(c, setup, result, offsets, local_symbols):
     # The resume restarts the timer 5 ms of counts after the start's stamp; CPU 0's interrupt
     # integrates a whole segment: the first message after it says time jumped.
     probe.uc.mem_write(CTIMER4_TC, u32((stamp + 480_000) & 0xFFFFFFFF))
-    c.check(probe.call("energy_capture_start", 0) == 1, "stream: resume failed")
+    c.check(capture_start(probe, 0), "stream: resume failed")
     segment = probe.energy.get("segment_words", 4)
     whole = segment // 3
     # Enough segments to fill a message, then the next one completed with nothing in it.
@@ -1974,9 +1990,9 @@ def check_stream(c, setup, result, offsets, local_symbols):
     probe.integrate()
     got = messages(probe)
     c.check(got == [bytes([0xA2, 4]) + u32(0)], f"stream: fault sent {[m.hex() for m in got]}")
-    # A start after that failure. Once it hands the state back, CPU 0's loop ends a stream it finds
-    # with a failure recorded (stream_fault, src/verge_aux.c), so the failure has to be gone by
-    # then. The new stream begins only after the handback.
+    # A start after that failure. CPU 0's loop answers stream commands from the failure before it
+    # asks who holds the state (stream_waits and capture_stream_start, src/verge_aux.c), so the
+    # failure has to be gone by the handback. The new stream begins only after it.
     released = []
 
     def release(uc, access, at, size, value, data):
@@ -1993,29 +2009,17 @@ def check_stream(c, setup, result, offsets, local_symbols):
     got = messages(probe)
     c.check(len(got) == 1 and got[0][0] == 0xA1 and get("energy_dma_error", 1) == 0,
             f"stream: a start after a fault sent {[m[:2].hex() for m in got]}")
-    # A start whose handback and retake both time out, as when CPU 0's loop stalls through both.
-    # When the loop comes back it echoes the last request (energy_control_task); it has to keep the
-    # state then, so that its loop ends the stream the start began (stream_fault, src/verge_aux.c).
-    stalled, _, _, stalled_put, stalled_get, stalled_local, _, _, _, _, stalled_hook = setup()
-    stalled.uc.hook_del(stalled_hook)
-    stalled.uc.ctl_flush_tb()
-    c.check(not start(stalled, stalled_local, 0), "stream: a start with no acknowledgement succeeded")
-    stalled_put("energy_control_ack", stalled_get("energy_control_request"))
-    left = (stalled.energy.get("stream.active", 1), stalled_get("energy_dma_error", 1),
-            stalled_get("energy_control_ack") & 1)
-    c.check(left[0] == 0 or left[1:] == (1, 0),
-            f"stream: after a start's handback and retake timed out, (active, failure, quiet) {left}: nothing ends it")
     # Mode 9 belongs to Verge Aux: on CMSIS-DAP it is refused and starts nothing.
     local("dap_vendor_on_aux", 0)
     reply = probe.command(bytes([0x90, 9]) + u32(FIXTURE_RATE) + b"\x00")
     c.check(reply == b"\x90\xff" and not messages(probe), f"stream: CMSIS-DAP mode 9 answered {reply.hex()}")
     probe.uc.hook_del(hook)
     c.note("energy stream: header, pairs drained by CPU 1 and integrated by CPU 0, times across a resume, a hold's"
-           " record, ends at a restart, a stop and a fault, a start after a fault, a start whose handback timed out,"
+           " record, ends at a restart, a stop and a fault, a start after a fault,"
            " mode 9 refused on CMSIS-DAP")
 
 
-def check_identity(c, setup, offsets):
+def check_identity(c, setup):
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
     local("current_range", 2)
     local("requested_rate_hz", 0)
@@ -2053,53 +2057,18 @@ def check_identity(c, setup, offsets):
     for mode in (9, 10, 13):
         request = bytes([0x90, mode]) + (u32(1000) + b"\x00" if mode == 9 else b"\x00" if mode == 10 else b[7:])
         c.check(probe.command(request) == b"\x90\xff", f"CMSIS-DAP accepted stream mode {mode}")
-    for reacquire in (False, True):
-        probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
-        local("current_range", 2)
-        local("dap_vendor_on_aux", 1)
-        a = probe.command(b"\x90\x09" + u32(1000) + b"\x00")
-        c.check(a[:3] == b"\x90\x00\x00", "protected release fixture start failed")
-        sent = probe.energy.get("stream.sent", 4)
-        queued = probe.energy.get("stream.written", 4)
-        h = probe.energy.read_slots(96, sent % 16)
-        c.check(queued == sent + 1 and h[:2] == b"\xa1\x04" and h[72:] == a[7:],
-                "identified start reply/header boundary mismatch")
-        written(0)
-        probe.uc.hook_del(hook)
-        failing = False
-        def enter_new_start(uc, at, size, data):
-            nonlocal failing
-            if uc.reg_read(UC_ARM_REG_R0) == 1:
-                failing = True
-        enter_hook = probe.uc.hook_add(UC_HOOK_CODE, enter_new_start,
-                                       begin=probe.sym["energy_capture_start"], end=probe.sym["energy_capture_start"])
-        def refuse_release(uc, access, at, size, value, data):
-            if not failing or (value & 1 and reacquire):
-                put("energy_control_ack", value)
-        base = probe.sym["dap_shared"]
-        request_offset = offsets["energy_control_request"]
-        failure_hook = probe.uc.hook_add(UC_HOOK_MEM_WRITE, refuse_release,
-                                        begin=base + request_offset, end=base + request_offset + 3)
-        probe.uc.ctl_flush_tb()
-        before_written = probe.energy.get("stream.written", 4)
-        failed = probe.command(b"\x90\x09" + u32(2000) + b"\x00")
-        c.check(failed == b"\x90\x00\x07" + bytes(28), f"failed identified release answered {failed.hex()}")
-        c.check(probe.energy.read("capture_id", 24) == a[7:], "failed start published candidate identity")
-        for index in range(before_written, probe.energy.get("stream.written", 4)):
-            at = index % 16
-            length = probe.energy.get("stream.length", 2, at * 2)
-            message = probe.energy.read_slots(length, at)
-            c.check(message[:1] != b"\xa1", "failed release exposed a candidate header")
-        probe.uc.hook_del(failure_hook)
-        probe.uc.hook_del(enter_hook)
-        def acknowledge(uc, access, at, size, value, data):
-            put("energy_control_ack", value)
-        success_hook = probe.uc.hook_add(UC_HOOK_MEM_WRITE, acknowledge,
-                                        begin=base + request_offset, end=base + request_offset + 3)
-        probe.uc.ctl_flush_tb()
-        retry = probe.command(b"\x90\x09" + u32(2000) + b"\x00")
-        c.check(retry[:3] == b"\x90\x00\x00" and retry[7:] != a[7:] and
-                int.from_bytes(retry[23:], "little") == 2, "retry after failed release reused published token")
-        probe.uc.hook_del(success_hook)
+    # An identified start on Verge Aux: its header carries the identity its reply gives.
+    probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
+    local("current_range", 2)
+    local("dap_vendor_on_aux", 1)
+    a = probe.command(b"\x90\x09" + u32(1000) + b"\x00")
+    c.check(a[:3] == b"\x90\x00\x00", "identified Aux start failed")
+    sent = probe.energy.get("stream.sent", 4)
+    queued = probe.energy.get("stream.written", 4)
+    h = probe.energy.read_slots(96, sent % 16)
+    c.check(queued == sent + 1 and h[:2] == b"\xa1\x04" and h[72:] == a[7:],
+            "identified start reply/header boundary mismatch")
+    probe.uc.hook_del(hook)
     c.note("capture identities: initial/coherent/retained status; A replaced by B, stale/zero stop before pause;"
-           " counter exhaustion leaves B running; repeated/fault cleanup; Aux-only modes refused on CMSIS-DAP")
+           " counter exhaustion leaves B running; repeated/fault cleanup; Aux-only modes refused on CMSIS-DAP;"
+           " an Aux start's header carries its identity")

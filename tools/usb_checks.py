@@ -899,12 +899,21 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
         field(usb, "stream.timeline_pending", 0, 1)
         c.check(drain(usb)[:1] == [b"\x90\x00\x00"], "mode 10 did not run once CPU 1 let go")
 
-    # A failure that left CPU 0 owning the state: its loop ends the stream.
-    usb = fresh()
-    capture(usb)
-    arrive(usb, b"\x90\x0a\x00")
-    drain(usb)
-    usb.put("energy_dma_error", 1, 1)
+    # A failure that left CPU 0 owning the state: its loop ends the stream. Not while CPU 1 holds the
+    # state, asked for quiet or inside a start that has yet to give its timeline: it still writes
+    # the stream then.
+    for quiet, pending in ((1, 0), (0, 1)):
+        usb = fresh()
+        capture(usb)
+        arrive(usb, b"\x90\x0a\x00")
+        drain(usb)
+        usb.put("energy_dma_error", 1, 1)
+        usb.put("energy_control_ack", quiet)
+        field(usb, "stream.timeline_pending", pending, 1)
+        c.check(usb.call0("aux_has_work") == 0 and drain(usb) == [],
+                f"CPU 0's loop ended a failed capture's stream CPU 1 held (quiet {quiet}, pending {pending})")
+    usb.put("energy_control_ack", 2)
+    field(usb, "stream.timeline_pending", 0, 1)
     c.check(usb.call0("aux_has_work") == 1, "a failed capture's stream left no work for CPU 0's loop")
     sent = drain(usb)
     c.check(sent == [b"\xa2\x04" + (41).to_bytes(4, "little")], f"a failed capture's stream ended with {[m.hex() for m in sent]}")

@@ -273,21 +273,21 @@ __attribute__((section(".ramfunc"))) static bool stream_command(void) {
     return true;
 }
 
-/** A capture failure ends its stream wherever the failure is found, but some leave no owner to
- *  write the end: a DMA error with no completion behind it, a pause or a start whose handover
- *  timed out, which leaves the state with CPU 0 (capture_quiet in src/energy_monitor.c). CPU 0's
- *  loop ends it then. */
+/** Some capture failures leave the state with CPU 0 and no one to write the stream's end: a DMA
+ *  error with no completion behind it, a pause whose ADC or DMA did not stop, and an overrun found
+ *  in reading the latest samples. CPU 0's loop ends the stream then, once CPU 1 has let the state
+ *  go. */
+__attribute__((section(".ramfunc"))) static bool stream_failed(struct energy_integration const* energy) {
+    return (dap_shared.energy_dma_error != 0U) && (energy != nullptr) && energy->stream.active &&
+           !stream_owned_by_cpu1(&energy->stream);
+}
+
 __attribute__((section(".ramfunc"))) static void stream_fault(void) {
     struct energy_integration* const energy = dap_shared.energy_integration;
-    if ((energy == nullptr) || !energy->stream.active || (dap_shared.energy_dma_error == 0U) ||
-        ((dap_shared.energy_control_ack & DAP_ENERGY_QUIET_FLAG) != 0U)) {
+    if (!stream_failed(energy)) {
         return;
     }
     uint32_t const basepri = cpu0_mask_all_but_edges();
-    // A start that never gave its timeline gives its edges no times either.
-    if (energy->stream.timeline_pending) {
-        energy->stream.edge_mask = 0U;
-    }
     energy_stream_end(&energy->stream, ENERGY_STREAM_END_FAULT, energy->decoder.sequence);
     cpu0_unmask(basepri);
 }
@@ -417,8 +417,6 @@ __attribute__((section(".ramfunc"), noinline)) bool aux_has_work(void) {
     }
     struct energy_integration const* const energy = dap_shared.energy_integration;
     bool const messages = (energy != nullptr) && (energy->stream.sent != energy->stream.written) && !stream_held();
-    bool const fault = (energy != nullptr) && energy->stream.active && (dap_shared.energy_dma_error != 0U) &&
-                       ((dap_shared.energy_control_ack & DAP_ENERGY_QUIET_FLAG) == 0U);
-    return (dap_stage.aux.state == AUX_SLOT_REPLY) || messages || fault || marks_due() ||
+    return (dap_stage.aux.state == AUX_SLOT_REPLY) || messages || stream_failed(energy) || marks_due() ||
            ((local_length != 0U) && !stream_waits());
 }

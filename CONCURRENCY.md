@@ -151,13 +151,11 @@ whole of it when it needs it (`energy_integration.h`):
    CPU 0's mailbox (`control_request` in `energy_monitor.c`).
 2. CPU 0 copies the request into `energy_control_ack`, from its loop only, with BASEPRI raised
    (`energy_control_task`).
-3. CPU 1 waits for the copy, a bounded number of polls (`capture_quiet`). If none comes, it records
-   the capture as failed. CPU 1 asks for the state only when CPU 0 has it, not for a pause it makes
-   while holding it already: inside a start, calibrating at boot, or reading the supply after a
-   stop. So a request for the state that timed out is withdrawn by a new one that leaves the state
-   with CPU 0, and a loop that comes back late keeps it and ends the stream (`stream_fault` in
-   `verge_aux.c`). At boot, on a Pro that can measure energy, CPU 1 waits without a bound, so it
-   cannot finish starting until CPU 0's loop runs.
+3. CPU 1 waits for the copy, with no bound (`capture_quiet`). CPU 0's loop copies it first thing in
+   every pass, so only a CPU 0 that has stopped never answers, and USB stops with it. CPU 1 asks for
+   the state only when CPU 0 has it, not for a pause it makes while holding it already: inside a
+   start, calibrating at boot, or reading the supply after a stop. At boot, on a Pro that can
+   measure energy, CPU 1 cannot finish starting until CPU 0's loop runs.
 
 The acknowledgement comes from the loop, so the DMA interrupt is not running when CPU 0 gives the
 state away. While the quiet flag stands, the interrupt leaves energy completions alone
@@ -218,11 +216,12 @@ its messages back until the start's reply has gone (`stream_held`).
 ### Failure
 
 `energy_dma_error` records that a capture failed: a DMA error, an ADC overflow, a segment not
-taken in time, or a handover that timed out. CPU 0's DMA interrupt and CPU 1 both set it; only a
-new session's start clears it, on CPU 1. CPU 0's loop reads it to answer stream commands and to end
-a stream whose capture failed (`stream_fault` in `verge_aux.c`). So the start clears it before it
-hands the state back. Cleared any later, the loop could find the old failure beside the new stream,
-and end a capture that runs.
+taken in time, or a pause whose ADC or DMA did not stop. CPU 0's DMA interrupt and CPU 1 both set
+it; only a new session's start clears it, on CPU 1. CPU 0's loop reads it to answer stream commands
+and to end a stream whose capture failed (`stream_fault` in `verge_aux.c`). So the start clears it
+before it hands the state back. Cleared any later, the loop could answer a stream command with the
+old failure while the new capture starts (`stream_waits` and `capture_stream_start` read it before
+they ask who holds the state).
 
 ### The range re-arm
 

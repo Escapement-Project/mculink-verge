@@ -3,6 +3,7 @@
 import random
 
 from cycles import RETURN_MAGIC
+from energy_checks import capture_start
 from unicorn.arm_const import UC_ARM_REG_PC
 
 
@@ -68,14 +69,14 @@ def check_sequences(c, setup, result, rate):
                         f"{context}: bad-rate start accepted")
                 total(session_codes)
                 local("requested_rate_hz", rate)
-                c.check(probe.call("energy_capture_start", 1) == 1, f"{context}: recovery start failed")
+                c.check(capture_start(probe), f"{context}: recovery start failed")
                 session_codes = []
                 total(session_codes)
                 written(0)
                 pause()
             elif turn % 5 == 4:
-                # A successful new session clears totals only after ownership release succeeds.
-                c.check(probe.call("energy_capture_start", 1) == 1, f"{context}: new session failed")
+                # A new session clears the totals only once CPU 0 has taken the state back.
+                c.check(capture_start(probe), f"{context}: new session failed")
                 session_codes = []
                 total(session_codes)
                 written(0)
