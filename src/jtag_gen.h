@@ -145,6 +145,9 @@ extern uint32_t jtag_gen_restores;
 #define JTAG_GEN_LOG_LEARNED 0x02U       // after a WAIT taught one more idle clock
 #define JTAG_GEN_LOG_OK 0x04U
 #define JTAG_GEN_LOG_RESTORED 0x08U // copied back from a kept build with transfers, not built
+// Built to sample through a stall (gen_stall): JTAG while energy capture runs. A rebuild for the
+// stall alone sets no JTAG_GEN_CHANGED_* bit; this flag differs from the generation before.
+#define JTAG_GEN_LOG_STALL 0x10U
 struct jtag_gen_log_entry {
     uint8_t command; // the DAP command it was generated in, jtag_gen_command
     uint8_t wire;

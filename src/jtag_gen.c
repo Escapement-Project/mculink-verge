@@ -1775,7 +1775,8 @@ static __attribute__((noinline)) bool regenerate(uint32_t wire, bool transfers) 
                          (want.idle != built.idle ? JTAG_GEN_CHANGED_IDLE : 0U) |
                          (transfers && !built_transfers ? JTAG_GEN_CHANGED_TRANSFERS : 0U);
     }
-    entry->flags = (transfers ? JTAG_GEN_LOG_TRANSFERS : 0U) | (recorded ? JTAG_GEN_LOG_LEARNED : 0U);
+    entry->flags = (transfers ? JTAG_GEN_LOG_TRANSFERS : 0U) | (recorded ? JTAG_GEN_LOG_LEARNED : 0U) |
+                   (want.stall != 0U ? JTAG_GEN_LOG_STALL : 0U);
     built = want;
     built_once = true;
     built_transfers = transfers;

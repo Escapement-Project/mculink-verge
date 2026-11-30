@@ -40,6 +40,8 @@ DPACC, APACC = 0xA, 0xB
 AP_DRW_READ, AP_DRW_WRITE = 0x0F, 0x0D
 JTAG_SEQUENCE_TMS, JTAG_SEQUENCE_TDO = 0x40, 0x80
 ID_VENDOR_JTAG_GEN = 0x8A
+ID_VENDOR_JTAG_LOG = 0x8D
+JTAG_GEN_LOG_STALL = 0x10
 
 
 def sequence(bits: list[int], tms: int, capture: bool) -> bytes:
@@ -163,6 +165,13 @@ def run(elf: str, hz: int, latency: int, cpu_hz: int, gen_latency: int = 0, wire
     if reply != bytes([cy.ID_TRANSFER_BLOCK]) + cy.u16(4) + bytes([1]):
         problems.append(f"block write replied {reply.hex()}")
     counts = probe.end()
+
+    # Vendor 0x8D's newest generation says whether it was built for a stall: only JTAG takes one.
+    if "jtag_gen_log" in probe.sym:
+        log = probe.command(bytes([ID_VENDOR_JTAG_LOG, 0]))
+        logged = bool(log[9] & JTAG_GEN_LOG_STALL) if log[1] == 0 else None
+        if logged != (stall > 0 and wire == "jtag"):
+            problems.append(f"JTAG log's newest generation says stall {logged}, built with stall {stall} on {wire}")
 
     problems += target.problems[:4]
     if len(target.problems) > 4:

@@ -1458,7 +1458,7 @@ def cmd_jlog(args) -> int:
               f"{JLOG_COMMANDS.get(command, f'0x{command:02X}'):<17} "
               f"{JLOG_WIRES[wire] if wire < len(JLOG_WIRES) else wire:<9} {why:<22} "
               f"{'xfers' if flags & 1 else 'scans'}{' learned' if flags & 2 else ''}{' restored' if flags & 8 else ''}"
-              f"{'' if flags & 4 else ' FAILED'}  "
+              f"{' stall' if flags & 0x10 else ''}{'' if flags & 4 else ' FAILED'}  "
               f"period {period} lat {latency} chain {before}/{after} idle {idle} (paced {paced})  "
               f"{cycles / CORE_HZ * 1e3:.2f} ms")
     return 0
