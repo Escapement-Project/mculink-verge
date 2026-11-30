@@ -193,8 +193,9 @@ __attribute__((noinline)) bool dio_spi_begin(void) {
     // lost from this stamp.
     // A transfer CPU 0 hasn't seen yet left the pins off from its own start, which its stamp holds.
     // CPU 0 starts a loss after the last edge it sent whatever the stamp (src/energy_stream.c), so
-    // one kept as CPU 0 catches up is safe. CTIMER4 runs from the first energy capture on, and the
-    // stamp matters only to a stream, which needs one; before that its clock is off.
+    // one kept as CPU 0 catches up is safe. CTIMER4 runs from boot on a board without energy
+    // capture and from the first capture on one with it, and the stamp matters only to a stream,
+    // which needs one; before that its clock is off.
     if (dap_shared.dio_spi_seen == dap_shared.dio_spi_turns) {
         bool const stamping = (SYSCON->AHBCLKCTRL.AHBCLKCTRL2 & SYSCON_AHBCLKCTRL2_TIMER4_MASK) != 0U;
         dap_shared.dio_spi_stamp = stamping ? CTIMER4->TC : 0U;

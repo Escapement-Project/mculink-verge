@@ -312,8 +312,8 @@ bool target_sense_detected(void) {
  *
  * Millivolts are against VREFP: the probe's own 3.3 V supply on the plain board, so a reading
  * there is only as absolute as that regulator, and a 3.0 V reference on the Pro. Status is
- * DAP_ERROR if the converter could not be brought up or did not answer, and the other fields are
- * then zero.
+ * DAP_ERROR if the converter could not be brought up or did not answer: millivolts are then zero,
+ * code says what failed, and detect is read as ever.
  */
 uint32_t target_sense_command(const uint8_t* request, uint8_t* response) {
     const bool supply = (request[1] == TARGET_MODE_SUPPLY);

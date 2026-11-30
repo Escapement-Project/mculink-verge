@@ -210,8 +210,8 @@ own written and read counts (`energy_stream.h`).
   the stream, and the owner sends them (`dio_edges_task`).
 
 The stream's messages go into 16 slots in SRAM4. The owner writes them and moves `written`; CPU
-0's loop sends them and moves `sent`. A start with an identity moves `sent` too, while CPU 0 holds
-its messages back until the start's reply has gone (`stream_held`).
+0's loop sends them and moves `sent`. A start with a stream, mode 9, moves `sent` too, while CPU 0
+holds its messages back until the start's reply has gone (`stream_held`).
 
 ### Failure
 

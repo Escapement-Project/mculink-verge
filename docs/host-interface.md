@@ -237,8 +237,9 @@ after which a TAP.7 in power-control mode 0 may power down (18.10). 1149.7 reads
 deselection, 6 or 7 as a selection and 8 or more as a reset. The target counts the escape's period
 as a bit, so the probe waits a quarter period after its fall. With an even count that bit is `level`
 (1149.7 10.4.2 h). An odd count leaves the other level before the fall, and targets can read that
-bit either way, so send even counts. Until the escape ends the probe answers no other CMSIS-DAP or
-Verge Aux request. A 255-edge escape takes 28 s at 9 Hz.
+bit either way, so send even counts. Until the escape ends the probe answers no other CMSIS-DAP
+request, and no Verge Aux request but `0x90` modes 7, 10, 13 and 15, which CPU 0 answers itself. A
+255-edge escape takes 28 s at 9 Hz.
 
 It needs a JTAG connection, in any format, and leaves the format and framing as they were. It does
 not move the TAP state the probe follows in OScan2, 5 and 6. In conventional JTAG, where TCK rests
@@ -705,7 +706,7 @@ command it names. Its reply is one transfer on EP5 IN, in the format of that com
 CMSIS-DAP. Verge Aux carries `0x82`, `0x8E`, `0x8F`, `0x90` and `0x94`. Any other command gets
 `[0xff]`, and so does a request too short for its command. The standalone MCU-Link has no target
 supply or energy capture: there `0x8F` and `0x94` answer `DAP_ERROR`, and `0x90` reports energy
-capture unavailable.
+capture unavailable, except modes 15 and 7, which start and end a DIO stream.
 
 **Reading.** A stream message can be up to 512 bytes, so read EP5 IN with a 512-byte buffer. At
 full speed a message can fill a whole number of 64-byte packets. The probe then ends it with a
@@ -717,11 +718,12 @@ request on Verge Aux before its next CMSIS-DAP command. So a request waits at mo
 running on CMSIS-DAP.
 
 **Opening it.** The last program to use Verge Aux can leave a reply or a stream message unread.
-Until it is read, the probe takes no request, and a program that sent a request first would take
-it for its own reply. So a program that opens Verge Aux reads and drops whatever is waiting before
-it sends anything. If a stream is still running, the program ends it with `0x90` mode 7.
-No other program can hold the interface at the same time, so nothing else would read that stream,
-and the probe would go on sending it.
+Until it is read, the probe answers nothing else. It may take one more request, and even run it, but
+that reply waits behind the unread one, and no request after it gets through. A program that sent a
+request first would take the unread one for its own reply. So a program that opens Verge Aux reads
+and drops whatever is waiting before it sends anything. If a stream is still running, the program
+ends it with `0x90` mode 7. No other program can hold the interface at the same time, so nothing
+else would read that stream, and the probe would go on sending it.
 
 **Shared state.** The two interfaces share one set of DIO pins, one target supply and one energy
 capture. A start on either restarts the capture and clears the total, and reads on either see the

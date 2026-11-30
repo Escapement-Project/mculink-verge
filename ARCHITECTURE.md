@@ -14,11 +14,14 @@ pins.
 
 TinyUSB's `mcu_link` board support does the board and USB work: the gcc toolchain file, startup
 code, linker script, clock setup and the LPC55's `lpc_ip3511` device driver, all maintained
-upstream. ARM's CMSIS-DAP sources compile as they ship, with no patches. Their one accommodation is
-`-Wno-unused-variable` on their files, since `DAP.c` leaves a variable unused when SWO is configured
-out and TinyUSB's example flags are `-Werror`. The code that is the project's own is board and
-protocol specific: the pin layer, the bit paths and the generators that write them at runtime, the
-cJTAG framing, the USB descriptors, and the command path between the two cores.
+upstream. A product image compiles ARM's CMSIS-DAP sources as they ship, with no patches. The ARM
+reference build applies one, `external/cmsis-dap-cjtag.patch`, the cJTAG port. Either way the files
+get a relaxed set of warnings: TinyUSB's example flags are `-Werror`, and ARM's code trips several.
+`DAP_ProcessCommand` and `DAP_ExecuteCommand` are renamed so that `src/dap_dispatch.c` can sit in
+front of them. A product image renames `SWD_Transfer` too, for the generated route. The code that is
+the project's own is board and protocol specific: the pin layer, the bit paths and the generators
+that write them at runtime, the cJTAG framing, the USB descriptors, and the command path between
+the two cores.
 
 The MS OS 2.0 descriptor set is built at boot rather than written by hand. It has nested length
 fields that must agree with the bytes after them. Nothing reports a mismatch at runtime: the device
@@ -30,8 +33,9 @@ jumpers. `tools/ms_os_20_test.c` checks every length field under sanitizers, and
 
 CPU 1 runs CMSIS-DAP. The commands a host sends, on CMSIS-DAP or on Verge Aux, run there, and so
 does the code that drives the wire. Two exceptions stay on CPU 0: `DAP_TransferAbort`, which CPU 0
-passes straight to the transfer running, and the four Verge Aux requests that attach a stream to an
-energy capture or end it. CPU 1 takes no interrupts. It waits for work by polling a mailbox
+passes straight to the transfer running, and four Verge Aux requests: `0x90` modes 7, 10 and 13,
+which attach a stream to a running capture or end it, and mode 15, which starts a DIO stream on a
+board without energy capture. CPU 1 takes no interrupts. It waits for work by polling a mailbox
 register that CPU 0 raises, so nothing on its own core can land in the middle of a transfer.
 
 CPU 0 runs everything that has to answer when something happens: TinyUSB and every endpoint, the
@@ -165,10 +169,10 @@ A CMSIS-DAP v2 command goes like this:
    while this one runs. A command numbered before the current USB configuration came from a host
    that has gone, and CPU 1 drops it unrun.
 5. CPU 1 runs it. `dap_dispatch.c` sends SWD and JTAG transfers, `DAP_Transfer` and
-   `DAP_TransferBlock`, down a short route to the generated code. Everything else goes through ARM's
-   `DAP.c`, and vendor ids on to `dap_vendor.c`, which hands each to its feature's handler. The
-   reply goes into `dap_stage`, or, for a command CPU 0 did not stage, into CPU 1's own buffer and
-   from there to the reply slot.
+   `DAP_TransferBlock`, down a short route to the generated code. It answers a few commands itself,
+   such as a zero `DAP_Delay` and a clock the generated code cannot run. Everything else goes
+   through ARM's `DAP.c`, and vendor ids on to `dap_vendor.c`, which hands each to its feature's
+   handler. The reply goes into `dap_stage`.
 6. CPU 1 publishes the reply in the bulk reply ring and raises CPU 0's mailbox.
 7. CPU 0 copies a staged reply into the slot's USB buffer and starts the IN transfer. It sends one
    reply at a time, from the head of the ring, so replies leave in the order their commands ran.
@@ -331,9 +335,9 @@ code is generated. CODEGEN.md lists what triggers it.
 
 ARM's command logic stays in C around the generated code: posted reads, WAIT retries, value
 matching and timestamps. The sequence commands `DAP_SWJ_Sequence` and `DAP_SWD_Sequence` run
-ARM's C. So do vendor `0x96`'s escapes and a raw `DAP_SWJ_Sequence` sent with a cJTAG format
-selected (`cJTAG_Escape` and `cJTAG_Clock`, paced by the clock in use). `DAP_JTAG_Sequence` runs on
-the generated scans.
+ARM's C. Vendor `0x96`'s escapes and a raw `DAP_SWJ_Sequence` sent with a cJTAG format selected run
+the project's own C, `cJTAG_Escape` and `cJTAG_Clock` in `src/cjtag.c`, paced by the clock in use.
+`DAP_JTAG_Sequence` runs on the generated scans.
 
 A connection measures the target's read latency on the wire before it trusts a sample position
 ([When the probe measures the target](docs/wires.md#when-the-probe-measures-the-target) says when).
@@ -378,6 +382,7 @@ In this repository:
   caller-owned vendor buffers, an endpoint bounds check, placeholder endpoints, and a callback that
   lets the application refuse a line coding. The fork also moves `tools/get_deps.py`'s NXP SDK and
   CMSIS 6 pins forward.
-- `external/CMSIS-DAP`: pinned at v2.1.2. `Firmware/Source` has `DAP.c`, `SW_DP.c`, `JTAG_DP.c`,
-  `SWO.c` (not built: `src/swo.c` replaces it), `UART.c` and `DAP_vendor.c`;
+- `external/CMSIS-DAP`: pinned at v2.1.2. Every image builds `Firmware/Source`'s `DAP.c` and
+  `SW_DP.c`, and the ARM reference build `JTAG_DP.c` too. No image builds `SWO.c`, `UART.c` or
+  `DAP_vendor.c`: `src/swo.c` and `src/dap_vendor.c` take the place of the first and the last.
   `Firmware/Examples/MCU-LINK/` has the board headers this started from.

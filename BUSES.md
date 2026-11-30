@@ -40,7 +40,7 @@ contends with any other.
 | Master | Port | What | When |
 | --- | --- | --- | --- |
 | CPU 1 | 1 | Generated code fetch | Every generated transfer |
-| CPU 1 | 3, 4 | Shared generator event workspace, 1280 events with JTAG or 256 for SWD only | Builds run serially between timed windows; each schedule is consumed before reuse |
+| CPU 1 | 3, 4 | Shared generator event workspace, 1280 events | Builds run serially between timed windows; each schedule is consumed before reuse |
 | CPU 1 | 3, 4 | The SWD generator and the JTAG generator's scans (`src/gen.c`, `src/swd_gen.c`, `src/jtag_gen.c`) | Each build, between timed windows |
 | CPU 1 | 10 | Secure GPIO (`DBGIF_GPIO`): every SWDIO, SWCLK, TMS, TDI, TDO access | Inside every timed window |
 | CPU 1 | 0 | ARM's bit paths in the ARM reference build, run from flash | Inside their timed windows |
@@ -60,9 +60,9 @@ contends with any other.
 | CPU 1 | 8, 10 | DMA0's busy bit and ADC0's status, polled until the held capture is idle | Before each read-latency measurement, while capture runs |
 | CPU 1 | 8, 10 | DMA0's error bits, channel 21's two completion flags and ADC0's status, to tell a failed capture (`energy_capture_failed`) | Energy commands and `0x94` while a capture runs; own core, never during a window |
 | CPU 1 | 8 | Channel 21's completion flags and XFERCFG, for the ring's position (`ring_written`) | The latest sample (`0x90` mode 1) while a capture runs, and a pause's drain; own core, never during a window |
-| CPU 1 | 7 | SYSCON clocks and IOCON for the DIO pins (`dio_init`) | Boot only, on the Pro and the standalone board |
+| CPU 1 | 7 | SYSCON clocks and IOCON for the DIO pins (`dio_init`) | Boot only, on the Pro unless J15 is fitted, and on the standalone board |
 | CPU 1 | 7 | PINT's enables for the DIO pins, turned off as SPI takes them (`dio_spi_begin`) | Each `0x91` SPI command, on the Pro; own core, never during a window |
-| CPU 1 | 7 | CTimer 4's count, the stamp for SPI's edge gap, only once an energy capture has clocked it (`dio_spi_begin`) | Each `0x91` SPI command, on the Pro; own core, never during a window |
+| CPU 1 | 7 | CTimer 4's count, the stamp for SPI's edge gap, once CTimer 4 runs: from boot on a Pro without energy capture, from the first capture on one with it (`dio_spi_begin`) | Each `0x91` SPI command, on the Pro; own core, never during a window |
 | CPU 1 | 7 | SYSCON clock selects and IOCON for the bridges' pins: DIO0 to DIO3 for SPI, P0_4 and P0_21 for I2C | Each `0x91` and `0x92` command, on the Pro; own core, never during a window |
 | CPU 1 | 9 | HS SPI (Flexcomm 8): its configuration and FIFO, polled through each transfer | Each `0x91` command, on the Pro; own core, never during a window |
 | CPU 1 | 8 | Flexcomm 3 as I2C master, polled through each transfer, and port 0's GPIO for P0_4 and P0_21 when it clears a stuck bus | Each `0x92` command, on the Pro, with SWO off; own core, never during a window |
@@ -91,11 +91,11 @@ contends with any other.
 | CPU 0 | 7, 8, 11, 2 | The DIO edge interrupt (`dio_edges.c`): CTimer 4's counter and PINT's latches on port 7, both GPIO ports' PIN registers on port 8 (port 1's alone on the standalone MCU-Link), `dap_shared.dio_spi_turns` on port 11, an entry in the edge record in SRAM0 | Each run, while a stream reports edges: at most 100,000 a second on average |
 | CPU 0 | 7 | PINT's enables and latches, CTimer 4's counter for the 10 ms check and, in a DIO stream, to move its origin and time its quiet | CPU 0's loop, while a stream reports edges |
 | CPU 0 | 7, 2 | CTimer 4's counter and the oldest marker's stamp in SRAM0, for the markers' 10 ms check | CPU 0's loop, while a stream has markers waiting |
-| CPU 0 | 7 | INPUTMUX's pin interrupt selects, PINT's reset and mode | Boot only, on the Pro and the standalone MCU-Link |
+| CPU 0 | 7 | INPUTMUX's pin interrupt selects, PINT's reset and mode | Boot only, on the Pro unless J15 is fitted, and on the standalone MCU-Link |
 | CPU 0 | 7 | SYSCON's CTimer 4 clock select, enable and reset, and CTimer 4's prescale, match control and run bit | Boot only, on a board with DIO pins and no energy capture, where no capture starts CTimer 4 |
 | CPU 0 | 8 | Ordinary GPIO port 1 (the Pro's switched LEDs) | 488 times a second, on the Pro |
 | CPU 0 | 7 | SYSCON and IOCON through `vcom_start` (`USART_Init`, `CLOCK_*`) | Console initialization; line-coding changes touch only port 8 |
-| CPU 0 | 7 | SYSCON and IOCON reads for the SWO status request; SYSCON NMISRC for the CPU 1 wake | Those vendor control requests |
+| CPU 0 | 7 | SYSCON and IOCON reads for the SWO status request; SYSCON NMISRC to stop CPU 1 (request `0x05`) | Those vendor control requests |
 | CPU 0 | 7 | SYSCON (CPU 1 start), PMC (restart) | Boot and restart only |
 | CPU 0 | 8 | Ordinary GPIO (the board straps) | Boot only |
 
