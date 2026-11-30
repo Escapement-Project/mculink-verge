@@ -67,6 +67,23 @@ __attribute__((noinline)) static void aux_serve(void) {
     wake_core0();
 }
 
+/** A transport's next command, as dap_task finds it: the slot at the head of its request ring, the
+ *  slot at the tail of its reply ring, and whether the first holds a command and the second is free.
+ *  Each index is read once. */
+struct turn {
+    volatile dap_transport_t* transport;
+    uint8_t head;
+    uint8_t out;
+    bool ready;
+};
+
+__attribute__((always_inline)) static inline struct turn turn_of(volatile dap_transport_t* transport) {
+    uint8_t const head = transport->requests.head;
+    uint8_t const out = transport->replies.tail;
+    bool const ready = dap_core_ready(transport->requests.len[head] != 0U, transport->replies.len[out] == 0U);
+    return (struct turn){transport, head, out, ready};
+}
+
 COMMAND_PATH static bool dap_task(void) {
     // Ahead of the queue, so an aux request waits for the command running and no other.
     if (dap_stage.aux.state == AUX_SLOT_REQUEST) {
@@ -74,34 +91,30 @@ COMMAND_PATH static bool dap_task(void) {
         return true;
     }
     __DMB();
-    uint8_t const bulk = dap_shared.request_head;
-    uint8_t const hid = dap_shared.hid_request_head;
-    uint8_t const bulk_out = dap_shared.response_tail;
-    uint8_t const hid_out = dap_shared.hid_response_tail;
-    bool const bulk_ready = dap_core_ready(!dap_usb_slot_free(dap_shared.request_len, bulk),
-                                          dap_usb_slot_free(dap_shared.response_len, bulk_out));
-    bool const hid_ready = dap_core_ready(!dap_usb_slot_free(dap_shared.hid_request_len, hid),
-                                         dap_usb_slot_free(dap_shared.hid_response_len, hid_out));
-    if (!dap_core_has_work(bulk_ready, hid_ready)) {
+    struct turn const bulk = turn_of(&dap_shared.bulk);
+    struct turn const hid = turn_of(&dap_shared.hid);
+    if (!dap_core_has_work(bulk.ready, hid.ready)) {
         return false;
     }
     __DMB();
 
-    bool const use_hid =
-        dap_usb_choose_hid(hid_ready, dap_shared.hid_request_seq[hid], bulk_ready, dap_shared.request_seq[bulk]);
-    uint32_t const seq = use_hid ? dap_shared.hid_request_seq[hid] : dap_shared.request_seq[bulk];
-    uint8_t const stage = use_hid ? dap_shared.hid_request_stage[hid] : dap_shared.request_stage[bulk];
-    uint16_t const request_length = use_hid ? dap_shared.hid_request_len[hid] : dap_shared.request_len[bulk];
+    // Of the transports ready, the one whose command came first.
+    uint32_t const hid_seq = dap_shared.hid.requests.seq[hid.head];
+    uint32_t const bulk_seq = dap_shared.bulk.requests.seq[bulk.head];
+    bool const use_hid = dap_usb_choose_hid(hid.ready, hid_seq, bulk.ready, bulk_seq);
+    struct turn const next = use_hid ? hid : bulk;
+    uint32_t const seq = use_hid ? hid_seq : bulk_seq;
+    volatile dap_queue_t* const requests = &next.transport->requests;
+    uint16_t const request_length = requests->len[next.head];
+    uint8_t* const request =
+        (use_hid ? dap_stage.hid_request : dap_stage.request)[next.transport->request_stage[next.head]];
     uint32_t const packet_size = use_hid ? DAP_SHARED_HID_REPORT_SIZE : dap_shared.bulk_packet_size;
-    uint8_t* const request = use_hid ? dap_stage.hid_request[stage] : dap_stage.request[stage];
-    uint8_t* const response = use_hid ? response_buffer : dap_stage.response[bulk_out];
+    uint8_t* const response = use_hid ? response_buffer : dap_stage.response[next.out];
 
     // The slot goes back to CPU 0, which can receive the next command into it while this one runs.
     __DMB();
-    if (use_hid) {
-        dap_shared.hid_request_head = dap_usb_slot_release(dap_shared.hid_request_len, hid, REQUEST_SLOTS);
-    } else {
-        dap_shared.request_head = dap_usb_slot_release(dap_shared.request_len, bulk, REQUEST_SLOTS);
+    dap_queue_release(requests, next.head);
+    if (!use_hid) {
         wake_core0();  // to receive into the slot
     }
 
@@ -124,19 +137,14 @@ COMMAND_PATH static bool dap_task(void) {
 
     if (use_hid) {
         produced = dap_hid_reply(response, produced);
+        memcpy(dap_stage.hid_response[next.out], response_copy, produced);
     }
-    if ((produced != 0U) && use_hid) {
-        memcpy(dap_stage.hid_response[hid_out], response_copy, produced);
-        dap_shared.hid_response_seq[hid_out] = seq;
+    if (produced != 0U) {
+        volatile dap_queue_t* const replies = &next.transport->replies;
+        replies->seq[next.out] = seq;
         __DMB();
-        dap_shared.hid_response_len[hid_out] = (uint16_t)produced;
-        dap_shared.hid_response_tail = dap_usb_next_slot(hid_out, REQUEST_SLOTS);
-        wake_core0();
-    } else if (produced != 0U) {
-        dap_shared.response_seq[bulk_out] = seq;
-        __DMB();
-        dap_shared.response_len[bulk_out] = (uint16_t)produced;
-        dap_shared.response_tail = dap_usb_next_slot(bulk_out, REQUEST_SLOTS);
+        replies->len[next.out] = (uint16_t)produced;
+        replies->tail = dap_usb_next_slot(next.out, REQUEST_SLOTS);
         wake_core0();
     }
     dap_shared.core1.commands++;

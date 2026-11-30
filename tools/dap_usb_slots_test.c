@@ -80,68 +80,63 @@ static void test_tx_completion_during_start(void) {
 }
 
 /** CPU 1 fills reply slots at the tail, as core1_main.c does; returns whether it could. */
-static bool core1_publish(volatile uint16_t* response_len, uint8_t* tail, uint16_t length) {
-    if (!dap_core_has_work(dap_core_ready(true, dap_usb_slot_free(response_len, *tail)), false)) {
+static bool core1_publish(dap_queue_t* replies, uint16_t length) {
+    if (!dap_core_has_work(dap_core_ready(true, dap_queue_room(replies)), false)) {
         return false;
     }
-    response_len[*tail] = length;
-    *tail = dap_usb_next_slot(*tail, SLOT_COUNT);
+    replies->len[replies->tail] = length;
+    replies->tail = dap_usb_next_slot(replies->tail, REQUEST_SLOTS);
     return true;
 }
 
 /** CPU 1 runs as far ahead as there are reply slots, and CPU 0 sends them in the order it ran. */
 static void test_cross_core_response_handoff(void) {
-    volatile uint16_t response_len[SLOT_COUNT] = {0};
-    uint8_t head = 0U;
-    uint8_t tail = 0U;
+    dap_queue_t replies = {0};
 
-    for (uint16_t i = 0U; i < SLOT_COUNT; i++) {
-        assert(core1_publish(response_len, &tail, (uint16_t)(10U + i)));
+    for (uint16_t i = 0U; i < REQUEST_SLOTS; i++) {
+        assert(core1_publish(&replies, (uint16_t)(10U + i)));
     }
-    assert(!core1_publish(response_len, &tail, 99U));
-    assert(tail == head);
+    assert(!core1_publish(&replies, 99U));
+    assert(replies.tail == replies.head);
 
     // CPU 0 sends the oldest first, and each release lets CPU 1 publish one more.
-    assert(response_len[head] == 10U);
-    head = dap_usb_slot_release(response_len, head, SLOT_COUNT);
-    assert(core1_publish(response_len, &tail, 13U));
-    assert(!core1_publish(response_len, &tail, 99U));
+    assert(replies.len[replies.head] == 10U);
+    dap_queue_release(&replies, replies.head);
+    assert(core1_publish(&replies, 13U));
+    assert(!core1_publish(&replies, 99U));
     for (uint16_t expect = 11U; expect <= 13U; expect++) {
-        assert(response_len[head] == expect);
-        head = dap_usb_slot_release(response_len, head, SLOT_COUNT);
+        assert(replies.len[replies.head] == expect);
+        dap_queue_release(&replies, replies.head);
     }
-    assert(dap_usb_slot_free(response_len, head));
-    assert(head == tail);
+    assert(!dap_queue_waiting(&replies));
+    assert(replies.head == replies.tail);
 }
 
 static void test_request_queue_and_transport_order(void) {
-    volatile uint16_t request_len[SLOT_COUNT] = {0};
-    uint32_t request_seq[SLOT_COUNT] = {0};
-    uint8_t head = 0U;
-    uint8_t tail = 0U;
+    dap_queue_t requests = {0};
     uint32_t const hid_seq = 4U;
 
-    assert(dap_usb_slot_free(request_len, tail));
-    request_seq[tail] = 5U;
-    request_len[tail] = 64U;
-    tail = dap_usb_next_slot(tail, SLOT_COUNT);
-    assert(dap_usb_choose_hid(true, hid_seq, true, request_seq[head]));
+    assert(dap_queue_room(&requests));
+    requests.seq[requests.tail] = 5U;
+    requests.len[requests.tail] = 64U;
+    requests.tail = dap_usb_next_slot(requests.tail, REQUEST_SLOTS);
+    assert(dap_usb_choose_hid(true, hid_seq, true, requests.seq[requests.head]));
 
-    assert(dap_usb_slot_free(request_len, tail));
-    request_seq[tail] = 6U;
-    request_len[tail] = 64U;
-    tail = dap_usb_next_slot(tail, SLOT_COUNT);
-    assert(!dap_usb_choose_hid(true, 7U, true, request_seq[head]));
+    assert(dap_queue_room(&requests));
+    requests.seq[requests.tail] = 6U;
+    requests.len[requests.tail] = 64U;
+    requests.tail = dap_usb_next_slot(requests.tail, REQUEST_SLOTS);
+    assert(!dap_usb_choose_hid(true, 7U, true, requests.seq[requests.head]));
 
-    head = dap_usb_slot_release(request_len, head, SLOT_COUNT);
-    assert(head == 1U);
-    assert(dap_usb_slot_free(request_len, 0U));
-    assert(!dap_usb_slot_free(request_len, 1U));
+    dap_queue_release(&requests, requests.head);
+    assert(requests.head == 1U);
+    assert(requests.len[0] == 0U);
+    assert(dap_queue_waiting(&requests));
 
-    request_len[2] = 64U;
-    tail = dap_usb_next_slot(tail, SLOT_COUNT);
-    assert(tail == 0U);
-    assert(dap_usb_slot_free(request_len, tail));
+    requests.len[2] = 64U;
+    requests.tail = dap_usb_next_slot(requests.tail, REQUEST_SLOTS);
+    assert(requests.tail == 0U);
+    assert(dap_queue_room(&requests));
     assert(dap_usb_choose_hid(true, UINT32_MAX, true, 0U));
 }
 
@@ -283,12 +278,12 @@ static void test_shared_state_initialization(void) {
     assert(state.energy_integration == &energy);
     assert(state.bulk_packet_size == DAP_SHARED_PACKET_SIZE);
     for (size_t i = 0U; i < REQUEST_SLOTS; i++) {
-        assert(dap_usb_slot_free(state.response_len, (uint8_t)i));
-        assert(dap_usb_slot_free(state.hid_request_len, (uint8_t)i));
-        assert(dap_usb_slot_free(state.hid_response_len, (uint8_t)i));
+        assert(state.bulk.replies.len[i] == 0U);
+        assert(state.hid.requests.len[i] == 0U);
+        assert(state.hid.replies.len[i] == 0U);
     }
-    assert(state.response_head == 0U && state.response_tail == 0U);
-    assert(state.hid_response_head == 0U && state.hid_response_tail == 0U);
+    assert(state.bulk.replies.head == 0U && state.bulk.replies.tail == 0U);
+    assert(state.hid.replies.head == 0U && state.hid.replies.tail == 0U);
     assert(state.transfer_abort == nullptr);
 }
 

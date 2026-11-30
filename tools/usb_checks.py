@@ -109,24 +109,42 @@ class Usb:
         elif payload[0] == 7:
             self.call0("tud_vendor_rx_cb", 0, SCRATCH, len(payload))
         else:
-            slot = self.get("request_tail", 1)
+            slot = self.get("bulk.requests.tail", 1)
             address = self.shared[0] + self.fields["request"] + slot * 512
             self.put("rx_armed_slot", slot, 1)
             self.cpu0.uc.mem_write(address, payload)
             self.call0("tud_vendor_rx_cb", 0, address, len(payload))
 
 def check_transport(c, elf0, elf1, symbols0, symbols1, fields, slots):
+    from usb_idle_checks import Mailbox
+
     for hid in (False, True):
         usb = Usb(elf0, elf1, symbols0, symbols1, fields)
+        # main() sets it for a configuration with CMSIS-DAP; without it arm_rx arms nothing.
+        usb.cpu0.uc.mem_write(usb.cpu0.sym["debug_present"], b"\x01")
         # Fill the ordinary queue before sending abort through the callback.
+        arms = []
         for _ in range(slots):
             usb.receive(b"\x00\xff", hid)
+            arms.append(sum(1 for index, _ in usb.aux_arms if index == 0))
+        if not hid:
+            # Each command re-arms EP1 OUT into the next slot while one is free. The one that fills
+            # the ring leaves it unarmed, so the controller NAKs until CPU 1 frees a slot.
+            c.check(arms == [*range(1, slots), slots - 1], f"EP1 OUT armed {arms} times over a filling ring")
         before = bytes(usb.cpu0.uc.mem_read(*usb.shared))
         abort = symbols1["DAP_TransferAbort"][0]
         usb.cpu0.uc.mem_write(abort, b"\x00")
         usb.receive(b"\x07", hid)
         c.check(bytes(usb.cpu0.uc.mem_read(abort, 1)) == b"\x01", "USB abort did not bypass the full queue")
         c.check(bytes(usb.cpu0.uc.mem_read(*usb.shared)) == before, "abort consumed or changed queued commands")
+        if hid:
+            # A host with more reports outstanding than the packet count it was told: the report past
+            # the full ring is dropped, and neither the ring nor the staged commands change.
+            staged = bytes(usb.cpu0.uc.mem_read(*usb.staging))
+            usb.receive(b"\x00\x01", True)
+            c.check(bytes(usb.cpu0.uc.mem_read(*usb.shared)) == before and
+                    bytes(usb.cpu0.uc.mem_read(*usb.staging)) == staged,
+                    "a HID report past a full request ring was queued or staged")
         # An unpublished/corrupt pointer must not write outside CPU1's RAM.
         for pointer in (0, 0x20000000, 0x2003e000, 0x40101000):
             usb.put("transfer_abort", pointer)
@@ -141,27 +159,34 @@ def check_transport(c, elf0, elf1, symbols0, symbols1, fields, slots):
     usb.receive(b"\x02\x02", True)
     usb.call0("tud_mount_cb")
     c.check(usb.get("first_live_seq") == 0, "USB configuration did not advance the host generation")
-    for _ in range(2):
+    mailbox = Mailbox(usb.cpu1)
+    for transport in ("bulk", "hid"):  # in arrival order
+        mailbox.irq[1] = 0
         c.check(usb.dispatch() == 1, "stale request did not release its queue slot")
-        c.check(all(usb.get(f"{ring}_len", 2 * slots) == 0 for ring in ("response", "hid_response")),
+        c.check(all(usb.get(f"{transport}.replies.len", 2 * slots) == 0 for transport in ("bulk", "hid")),
                 "stale request published a reply")
+        if transport == "bulk":
+            # No reply follows to wake CPU 0, and it may be waiting for a slot to receive into.
+            c.check(mailbox.irq[1] & 1, "CPU 1 freed a stale bulk command's slot without waking CPU 0")
     c.check(bytes(usb.cpu1.uc.mem_read(symbols1["DAP_Data"][0], 1)) == b"\x00", "stale Connect executed")
 
     # Production selection must merge HID and bulk in arrival order, each reply in its own ring.
     usb.receive(b"\x02\x01", True)
     usb.receive(b"\x03")
-    for seq, ring in ((0, "hid_response"), (1, "response")):
-        out = usb.get(f"{ring}_tail", 1)
+    for seq, transport in ((0, "hid"), (1, "bulk")):
+        out = usb.get(f"{transport}.replies.tail", 1)
         c.check(usb.dispatch() == 1, "fresh command did not dispatch")
-        c.check(usb.get(f"{ring}_tail", 1) == (out + 1) % slots, f"the reply did not go to the {ring} ring")
-        c.check(int.from_bytes(usb.cpu0.uc.mem_read(usb.shared[0] + fields[f"{ring}_seq"] + out * 4, 4), "little") == seq,
+        c.check(usb.get(f"{transport}.replies.tail", 1) == (out + 1) % slots,
+                f"the reply did not go to the {transport} reply ring")
+        c.check(int.from_bytes(usb.cpu0.uc.mem_read(usb.shared[0] + fields[f"{transport}.replies.seq"] + out * 4, 4),
+                               "little") == seq,
                 "HID/bulk arrival order changed")
 
     # A configuration change must release a pending old reply without submitting it to USB.
     usb.call0("tud_mount_cb")
     usb.call0("send_head")
-    c.check(not usb.sent and all(usb.get(f"{ring}_head", 1) == usb.get(f"{ring}_tail", 1)
-                                 for ring in ("response", "hid_response")),
+    c.check(not usb.sent and all(usb.get(f"{transport}.replies.head", 1) == usb.get(f"{transport}.replies.tail", 1)
+                                 for transport in ("bulk", "hid")),
             "old replies were submitted or retained after configuration")
     usb.receive(b"\x00\xff")
     usb.dispatch()
@@ -172,7 +197,7 @@ def check_transport(c, elf0, elf1, symbols0, symbols1, fields, slots):
     usb.call0("send_head")
     c.check(usb.sent == [b"\x00\x02\x00\x02"], "new host did not receive its own reply after a failed submission")
     usb.call0("tud_vendor_tx_cb", 0, 4)
-    c.check(usb.get("response_head", 1) == usb.get("response_tail", 1), "completion did not release the reply")
+    c.check(usb.get("bulk.replies.head", 1) == usb.get("bulk.replies.tail", 1), "completion did not release the reply")
     for hid in (False, True):
         counts = []
         for inject in (False, True):
@@ -342,11 +367,11 @@ def check_interfaces_apart(c, elf0, elf1, symbols0, symbols1, fields, slots):
     # host's would if it sent before reading what the last one left.
     for gone_hid, owed in ((gone_hid, owed) for gone_hid in (True, False) for owed in range(1, slots + 2)):
         gone, live = ("HID", "bulk") if gone_hid else ("bulk", "HID")
-        ring = "hid_response" if gone_hid else "response"
+        ring = "hid.replies" if gone_hid else "bulk.replies"
         usb = Usb(elf0, elf1, symbols0, symbols1, fields)
 
         def held():
-            return (usb.get(f"{ring}_tail", 1), usb.get(f"{ring}_seq", 4 * slots),
+            return (usb.get(f"{ring}.tail", 1), usb.get(f"{ring}.seq", 4 * slots),
                     [transport for transport, _ in usb.sent_on].count(gone))
 
         for sent in range(owed):
@@ -410,9 +435,9 @@ def check_unconfigured(c, elf0, elf1, symbols0, symbols1, fields, slots):
         for _ in range(slots * 2):
             usb.call0("send_head")
         name = "HID" if hid else "bulk"
-        ring, in_flight = ("hid_response", "hid_reply_in_flight") if hid else ("response", "bulk_reply_in_flight")
-        c.check(usb.get(f"{ring}_head", 1) == usb.get(f"{ring}_tail", 1) and
-                all(usb.cpu0.uc.mem_read(usb.shared[0] + fields[f"{ring}_len"] + slot * 2, 2) == b"\x00\x00"
+        ring, in_flight = ("hid.replies", "hid_reply_in_flight") if hid else ("bulk.replies", "bulk_reply_in_flight")
+        c.check(usb.get(f"{ring}.head", 1) == usb.get(f"{ring}.tail", 1) and
+                all(usb.cpu0.uc.mem_read(usb.shared[0] + fields[f"{ring}.len"] + slot * 2, 2) == b"\x00\x00"
                     for slot in range(slots)), f"unconfigured {name}: CPU 0 retained completed replies")
         c.check(usb.tx_attempts == 0, f"unconfigured {name}: CPU 0 retried a closed endpoint {usb.tx_attempts} times")
         c.check(usb.cpu0.uc.mem_read(usb.cpu0.sym[in_flight], 1) == b"\x00",
@@ -427,12 +452,12 @@ def check_unconfigured(c, elf0, elf1, symbols0, symbols1, fields, slots):
         expected = b"\x00\x02" + (b"\x40\x00" + bytes(60) if hid else b"\x00\x02")
         c.check(usb.sent == [expected], f"unconfigured {name}: new host's first reply changed")
         # A bus reset also abandons accepted IN transfers without a completion callback.
-        abandoned = usb.get(f"{ring}_head", 1)
+        abandoned = usb.get(f"{ring}.head", 1)
         usb.configured = False
         usb.call0("send_head")
         c.check(usb.cpu0.uc.mem_read(usb.cpu0.sym[in_flight], 1) == b"\x00" and
-                usb.get(f"{ring}_head", 1) == (abandoned + 1) % slots and
-                usb.cpu0.uc.mem_read(usb.shared[0] + fields[f"{ring}_len"] + abandoned * 2, 2) == b"\x00\x00",
+                usb.get(f"{ring}.head", 1) == (abandoned + 1) % slots and
+                usb.cpu0.uc.mem_read(usb.shared[0] + fields[f"{ring}.len"] + abandoned * 2, 2) == b"\x00\x00",
                 f"unconfigured {name}: abandoned IN transfer retained its slot")
         usb.configured = True
         usb.call0("tud_mount_cb")
@@ -536,10 +561,10 @@ def check_aux(c, elf0, elf1, symbols0, symbols1, fields):
     usb = fresh()
     usb.receive(b"\x02\x02")
     arrive(usb, b"\x8f\x02")
-    c.check(usb.dispatch() == 1 and usb.get("response_len", 2) == 0, "aux request waited behind the queue")
+    c.check(usb.dispatch() == 1 and usb.get("bulk.replies.len", 2) == 0, "aux request waited behind the queue")
     usb.call0("aux_task")
     c.check(len(usb.aux_sent) == 1, "aux reply not sent")
-    c.check(usb.dispatch() == 1 and usb.get("response_len", 2) != 0, "queued command lost behind an aux request")
+    c.check(usb.dispatch() == 1 and usb.get("bulk.replies.len", 2) != 0, "queued command lost behind an aux request")
 
     # A packet into a full slot is dropped rather than overwriting the request CPU 1 holds.
     usb = fresh()
@@ -967,3 +992,50 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
     c.note("stream on Verge Aux: modes 10 and 7 on CPU 0 with each result, waiting for CPU 1, reply before header,"
            " end after mode 7, gone hosts' and unconfigured messages dropped, mode 9's reply first, markers from CPU 1"
            " sent after 10 ms with each refusal")
+
+
+def check_queue_status(c, elf0, symbols0, slots):
+    """The queue status view (vendor request 0x04, wValue 1) reports each ring's indices and lengths in
+    the order tools/dap.py reads them."""
+    from image import shared_offsets, short_enums
+    from usb_idle_checks import Mailbox
+
+    rings = [f"{t}.{q}" for t in ("bulk", "hid") for q in ("requests", "replies")]
+    names = [f"{r}.{f}" for r in rings for f in ("head", "tail", "len")]
+    at = shared_offsets(slots, *names, "rx_armed_slot", small_enums=short_enums(elf0))
+    probe = machine(elf0, symbols0)
+    mailbox = Mailbox(probe)
+    shared = symbols0["dap_shared"][0]
+    # A distinct value in every byte the view copies, so a swap shows.
+    seed = iter(range(0x11, 0xFF))
+    byte = {name: next(seed) for name in names + ["rx_armed_slot"] if not name.endswith(".len")}
+    lengths = {r: [next(seed) << 8 | next(seed) for _ in range(slots)] for r in rings}
+    for name, value in byte.items():
+        probe.uc.mem_write(shared + at[name], bytes([value]))
+    for r, values in lengths.items():
+        for slot, value in enumerate(values):
+            probe.uc.mem_write(shared + at[f"{r}.len"] + 2 * slot, u16(value))
+    probe.uc.mem_write(probe.sym["bulk_reply_in_flight"], b"\x01")
+    probe.uc.mem_write(probe.sym["hid_reply_in_flight"], b"\x00")
+    mailbox.irq = [0x5A, 0xA5]
+    handed = []
+
+    def hook(uc, address, size, data):
+        if address != probe.sym["tud_control_xfer"]:
+            return
+        handed.append(bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3) & 0xFFFF)))
+        uc.reg_write(UC_ARM_REG_R0, 1)
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+    probe.uc.hook_add(UC_HOOK_CODE, hook)
+    probe.uc.ctl_flush_tb()
+    probe.uc.mem_write(SCRATCH, bytes([0xC0, 0x04, 0x01, 0x00, 0x00, 0x00, 0xFF, 0x00]))
+    probe.call("tud_vendor_control_xfer_cb", 0, 1, SCRATCH)
+    expected = bytes([slots, byte["bulk.requests.head"], byte["bulk.requests.tail"], byte["rx_armed_slot"],
+                      byte["hid.requests.head"], byte["hid.requests.tail"], byte["bulk.replies.head"],
+                      byte["bulk.replies.tail"], 1, byte["hid.replies.head"], byte["hid.replies.tail"], 0,
+                      0x5A, 0xA5])
+    order = ("bulk.requests", "hid.requests", "bulk.replies", "hid.replies")
+    expected += b"".join(u16(lengths[r][slot]) for slot in range(slots) for r in order)
+    c.check(handed == [expected], f"queue status view {handed[0].hex() if handed else None}, wanted {expected.hex()}")
+

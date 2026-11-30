@@ -24,19 +24,8 @@ static inline bool dap_usb_stale(uint32_t seq, uint32_t first_live) {
     return dap_usb_sequence_before(seq, first_live);
 }
 
-/** A slot holds something while its length is non-zero. Whoever fills a slot writes the length
- *  last, and whoever empties it writes zero once it no longer needs the bytes. */
-static inline bool dap_usb_slot_free(volatile uint16_t const* len, uint8_t slot) {
-    return len[slot] == 0U;
-}
-
 static inline bool dap_usb_choose_hid(bool hid_ready, uint32_t hid_seq, bool bulk_ready, uint32_t bulk_seq) {
     return hid_ready && (!bulk_ready || dap_usb_sequence_before(hid_seq, bulk_seq));
-}
-
-static inline uint8_t dap_usb_slot_release(volatile uint16_t* len, uint8_t head, uint8_t count) {
-    len[head] = 0U;
-    return dap_usb_next_slot(head, count);
 }
 
 /** Publish the slot before arming USB, because completion may interrupt the caller. */

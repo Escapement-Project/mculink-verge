@@ -338,24 +338,24 @@ static bool queue_status(uint8_t rhport, tusb_control_request_t const* request) 
     static uint8_t queues[14U + 8U * REQUEST_SLOTS];
     uint8_t* out = queues;
     *out++ = REQUEST_SLOTS;
-    *out++ = dap_shared.request_head;
-    *out++ = dap_shared.request_tail;
+    *out++ = dap_shared.bulk.requests.head;
+    *out++ = dap_shared.bulk.requests.tail;
     *out++ = dap_shared.rx_armed_slot;
-    *out++ = dap_shared.hid_request_head;
-    *out++ = dap_shared.hid_request_tail;
-    *out++ = dap_shared.response_head;
-    *out++ = dap_shared.response_tail;
+    *out++ = dap_shared.hid.requests.head;
+    *out++ = dap_shared.hid.requests.tail;
+    *out++ = dap_shared.bulk.replies.head;
+    *out++ = dap_shared.bulk.replies.tail;
     *out++ = usb_transport_reply_in_flight(false) ? 1U : 0U;
-    *out++ = dap_shared.hid_response_head;
-    *out++ = dap_shared.hid_response_tail;
+    *out++ = dap_shared.hid.replies.head;
+    *out++ = dap_shared.hid.replies.tail;
     *out++ = usb_transport_reply_in_flight(true) ? 1U : 0U;
     *out++ = (uint8_t)MAILBOX->MBOXIRQ[DAP_CORE_MAILBOX_CPU1].IRQ;
     *out++ = (uint8_t)MAILBOX->MBOXIRQ[DAP_CORE_MAILBOX_CPU0].IRQ;
     for (uint32_t i = 0U; i < REQUEST_SLOTS; i++) {
-        out = put_u16_le(out, dap_shared.request_len[i]);
-        out = put_u16_le(out, dap_shared.hid_request_len[i]);
-        out = put_u16_le(out, dap_shared.response_len[i]);
-        out = put_u16_le(out, dap_shared.hid_response_len[i]);
+        out = put_u16_le(out, dap_shared.bulk.requests.len[i]);
+        out = put_u16_le(out, dap_shared.hid.requests.len[i]);
+        out = put_u16_le(out, dap_shared.bulk.replies.len[i]);
+        out = put_u16_le(out, dap_shared.hid.replies.len[i]);
     }
     return tud_control_xfer(rhport, request, queues, (uint16_t)TU_MIN(sizeof(queues), request->wLength));
 }

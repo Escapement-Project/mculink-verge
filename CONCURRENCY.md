@@ -60,8 +60,9 @@ Device accesses in program order only within one peripheral, and never against N
 ## Commands and replies
 
 `dap_shared` holds four rings of `REQUEST_SLOTS` slots each: a request ring and a reply ring for
-each transport. A slot is full while its length is non-zero. Whoever fills it writes the length
-last, and whoever empties it writes zero once it no longer needs the bytes (`dap_usb_slots.h`).
+each transport (`dap_transport_t`, one `dap_queue_t` each). A slot is full while its length is
+non-zero. Whoever fills it writes the length last, and whoever empties it writes zero once it no
+longer needs the bytes (`dap_shared.h`).
 
 | ring | fills | empties | indices |
 | --- | --- | --- | --- |

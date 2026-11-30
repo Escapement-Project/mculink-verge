@@ -882,8 +882,8 @@ def check_hid_padding(c: Checker, elf: str, slots: int) -> None:
     sym = symbols_with_size(elf)
     if not c.check("dap_task" in sym, "CPU1 command task missing from HID checks"):
         return
-    names = ("hid_request_len", "hid_request_seq", "hid_request_stage", "hid_request_head", "hid_response_tail",
-             "hid_response_len")
+    names = ("hid.requests.len", "hid.requests.seq", "hid.request_stage", "hid.requests.head", "hid.replies.tail",
+             "hid.replies.len")
     fields = shared_offsets(slots, *names, small_enums=short_enums(elf))
     stage = shared_offsets(slots, "hid_request", "hid_response", "hid_response[1]",
                            small_enums=short_enums(elf), struct_type="dap_stage_t")
@@ -896,16 +896,19 @@ def check_hid_padding(c: Checker, elf: str, slots: int) -> None:
     for payload, prefix in ((b"\x00\x02", None), (b"\x7e", b"\xff"),
                             (b"\x00", b"\xff"), (b"\x00\xff", b"\x00\x02\x40\x00")):
         for slot in range(slots):
-            probe.uc.mem_write(shared + fields["hid_request_head"], bytes([slot]))
-            probe.uc.mem_write(shared + fields["hid_response_tail"], bytes([slot]))
-            probe.uc.mem_write(shared + fields["hid_request_len"] + slot * 2, u16(len(payload)))
-            probe.uc.mem_write(shared + fields["hid_request_seq"] + slot * 4, u32(1))
-            probe.uc.mem_write(shared + fields["hid_request_stage"] + slot, bytes([slot]))
-            probe.uc.mem_write(shared + fields["hid_response_len"] + slot * 2, u16(0))
-            request = staging + stage["hid_request"] + 512 * slot
+            # The reply ring's tail and the stage buffer differ from the request's slot, as they drift
+            # apart once a reconfiguration drops a stale command.
+            out, staged = (slot + 1) % slots, (slot + 2) % slots
+            probe.uc.mem_write(shared + fields["hid.requests.head"], bytes([slot]))
+            probe.uc.mem_write(shared + fields["hid.replies.tail"], bytes([out]))
+            probe.uc.mem_write(shared + fields["hid.requests.len"] + slot * 2, u16(len(payload)))
+            probe.uc.mem_write(shared + fields["hid.requests.seq"] + slot * 4, u32(1))
+            probe.uc.mem_write(shared + fields["hid.request_stage"] + slot, bytes([staged]))
+            probe.uc.mem_write(shared + fields["hid.replies.len"] + out * 2, u16(0))
+            request = staging + stage["hid_request"] + 512 * staged
             probe.uc.mem_write(request, b"\xa5\xff" + b"\xa5" * 62)
             probe.uc.mem_write(request, payload)
-            response = staging + stage["hid_response"] + stride * slot
+            response = staging + stage["hid_response"] + stride * out
             if prefix is None:
                 probe.uc.mem_write(response, b"\xa5" * 64)
             probe.uc.mem_write(own, b"\x5a" * own_size)
@@ -919,7 +922,7 @@ def check_hid_padding(c: Checker, elf: str, slots: int) -> None:
                 meaningful = len(prefix)
                 c.check(reply[:meaningful] == prefix, "HID payload or packet-size override changed")
             c.check(reply[meaningful:] == bytes(64 - meaningful), "HID reply leaked its previous tail")
-            c.check(bytes(probe.uc.mem_read(shared + fields["hid_response_len"] + slot * 2, 2)) == u16(64),
+            c.check(bytes(probe.uc.mem_read(shared + fields["hid.replies.len"] + out * 2, 2)) == u16(64),
                     "HID reply did not publish a full report")
             c.check(bytes(probe.uc.mem_read(own, 64)) == reply,
                     "HID reply did not run in CPU 1's own packet-long buffer")
@@ -928,13 +931,14 @@ def check_hid_padding(c: Checker, elf: str, slots: int) -> None:
 
 def check_usb_transport(c: Checker, elf0: str, elf1: str, slots: int, code_lab: bool = False) -> None:
     from usb_checks import (check_aux, check_aux_stream, check_completion_chains, check_descriptors, check_full_speed,
-                            check_interfaces_apart, check_rechirp, check_transport, check_unconfigured)
+                            check_interfaces_apart, check_queue_status, check_rechirp, check_transport,
+                            check_unconfigured)
     from usb_idle_checks import check_idle, check_idle_rearm, check_idle_reply, check_idle_serviced, check_reboot
     from usb_lifecycle import check_sequences
 
-    fields = ("transfer_abort", "request", "request_tail", "rx_armed_slot", "next_request_seq", "first_live_seq",
-              "response_len", "response_tail", "response_seq", "response_head", "hid_response_len",
-              "hid_response_tail", "hid_response_seq", "hid_response_head", "board", "jumpers", "bulk_packet_size", "energy_range_retry_pending", "energy_range_retry_enabled")
+    fields = ("transfer_abort", "request", "bulk.requests.tail", "rx_armed_slot", "next_request_seq", "first_live_seq",
+              "bulk.replies.len", "bulk.replies.tail", "bulk.replies.seq", "bulk.replies.head", "hid.replies.len",
+              "hid.replies.tail", "hid.replies.seq", "hid.replies.head", "board", "jumpers", "bulk_packet_size", "energy_range_retry_pending", "energy_range_retry_enabled")
     offsets = shared_offsets(slots, *fields, small_enums=short_enums(elf0))
     check_idle(c, elf0, symbols_with_size(elf0), code_lab)
     check_idle_rearm(c, elf0, symbols_with_size(elf0), offsets)
@@ -943,6 +947,7 @@ def check_usb_transport(c: Checker, elf0: str, elf1: str, slots: int, code_lab: 
     check_reboot(c, elf0, symbols_with_size(elf0))
     check_unconfigured(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets, slots)
     check_transport(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets, slots)
+    check_queue_status(c, elf0, symbols_with_size(elf0), slots)
     check_interfaces_apart(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets, slots)
     check_completion_chains(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
     check_full_speed(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)

@@ -165,8 +165,20 @@ typedef struct {
 } dap_core1_status_t;
 
 
-/** Four rings of REQUEST_SLOTS, each handed over through its `_len` array (dap_usb_slot_free): a
- *  request ring and a reply ring for each transport.
+/** A ring of REQUEST_SLOTS that one core fills at its tail and the other empties from its head. A
+ *  slot holds something while its length is non-zero. The filler writes the length last, and the
+ *  emptier writes zero once it no longer needs the slot's bytes. Each index has one writer: the
+ *  tail the filler's, the head the emptier's. */
+typedef struct {
+    volatile uint16_t len[REQUEST_SLOTS];
+    volatile uint8_t head;
+    volatile uint8_t tail;
+    volatile uint32_t seq[REQUEST_SLOTS]; // the command's number, from next_request_seq
+} dap_queue_t;
+
+/** One transport's two rings. CPU 0 fills `requests` and CPU 1 releases each slot as soon as it has
+ *  taken the command. CPU 1 fills `replies` in the order it ran their commands, and CPU 0 sends
+ *  from the head only, releasing each slot once USB has sent it or will not.
  *
  * A host keeps at most DAP_PACKET_COUNT commands outstanding, and that is REQUEST_SLOTS. So with
  * a reply slot per command, CPU 1 can run every command it has been sent without waiting for an
@@ -178,36 +190,37 @@ typedef struct {
  * behind it until no command could run.
  */
 typedef struct {
-    // Bulk requests: CPU 0 fills, CPU 1 releases as soon as it has taken the command.
-    volatile uint16_t request_len[REQUEST_SLOTS];
-    volatile uint32_t request_seq[REQUEST_SLOTS];
-    volatile uint8_t request_stage[REQUEST_SLOTS];  // the dap_stage.request it is in
-    volatile uint8_t request_head;
-    volatile uint8_t request_tail;
+    dap_queue_t requests;
+    volatile uint8_t request_stage[REQUEST_SLOTS]; // the dap_stage buffer each request is in
+    dap_queue_t replies;
+} dap_transport_t;
+
+/** Whether the queue's head slot holds something to take. */
+static inline bool dap_queue_waiting(volatile dap_queue_t const* queue) { return queue->len[queue->head] != 0U; }
+
+/** Whether the queue's tail slot is free to fill. */
+static inline bool dap_queue_room(volatile dap_queue_t const* queue) { return queue->len[queue->tail] == 0U; }
+
+/** Hand the head slot, `head`, back to the filler. The caller's barrier comes first, after its last
+ *  read of the slot's bytes. */
+static inline void dap_queue_release(volatile dap_queue_t* queue, uint8_t head) {
+    queue->len[head] = 0U;
+    queue->head = dap_usb_next_slot(head, REQUEST_SLOTS);
+}
+
+typedef struct {
+    // Bulk: the USB controller writes each request into its slot in `request` below, and CPU 0
+    // stages it in dap_stage.request. Each reply runs in its slot's dap_stage.response.
+    dap_transport_t bulk;
     volatile uint8_t rx_armed_slot;
     volatile uint32_t next_request_seq;
     // Where this USB configuration's numbering starts. Commands before it, and their replies, are
     // a gone host's, and both cores drop them (src/main.c, tud_mount_cb).
     volatile uint32_t first_live_seq;
-    // HID requests, the same way. CPU 0 copies each report in, because TinyUSB's HID class receives
-    // into a buffer of its own.
-    volatile uint16_t hid_request_len[REQUEST_SLOTS];
-    volatile uint32_t hid_request_seq[REQUEST_SLOTS];
-    volatile uint8_t hid_request_stage[REQUEST_SLOTS];
-    volatile uint8_t hid_request_head;
-    volatile uint8_t hid_request_tail;
-    // Bulk replies, in the order CPU 1 ran their commands: CPU 1 fills, CPU 0 releases once USB has
-    // sent the slot. CPU 0 sends from the head only.
-    volatile uint16_t response_len[REQUEST_SLOTS];
-    volatile uint32_t response_seq[REQUEST_SLOTS];  // the command's
-    volatile uint8_t response_head;
-    volatile uint8_t response_tail;
-    // HID replies, the same way. Each is in dap_stage.hid_response, because TinyUSB's HID class sends
-    // a copy from a buffer of its own.
-    volatile uint16_t hid_response_len[REQUEST_SLOTS];
-    volatile uint32_t hid_response_seq[REQUEST_SLOTS];
-    volatile uint8_t hid_response_head;
-    volatile uint8_t hid_response_tail;
+    // HID: CPU 0 copies each report in, because TinyUSB's HID class receives into a buffer of its
+    // own, and each reply is in dap_stage.hid_response, because the class sends a copy from a buffer
+    // of its own.
+    dap_transport_t hid;
 
     /** DAP_TransferAbort lives in CPU 1's RAM. CPU 1 publishes its address before it runs a
      *  command; CPU 0 sets it the moment an abort arrives. */

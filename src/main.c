@@ -49,16 +49,6 @@ dap_stage_t dap_stage __attribute__((section(".dap_stage")));
 static uint8_t stage_next;
 static uint8_t hid_stage_next;
 
-/** Copy a command into the next stage buffer, and return that buffer's index for its slot's `_stage`. */
-__attribute__((section(".ramfunc"))) static uint8_t stage_request(uint8_t (*buffers)[DAP_SHARED_PACKET_SIZE],
-                                                                 uint8_t* next, const uint8_t* command,
-                                                                 uint32_t length) {
-    uint8_t const at = *next;
-    *next = dap_usb_next_slot(at, DAP_STAGE_REQUESTS);
-    memcpy(buffers[at], command, length);
-    return at;
-}
-
 static bool disconnect_requested;
 static bool disconnect_complete;
 
@@ -80,6 +70,25 @@ static void start_core1(void);
 __attribute__((section(".ramfunc"))) static void signal_core1(void) {
     MAILBOX->MBOXIRQ[DAP_CORE_MAILBOX_CPU1].IRQSET = DAP_CORE_MAILBOX_WAKE_MASK;
     __DSB();
+}
+
+/** Copy a command into the transport's next stage buffer, publish it in slot `tail` of its request
+ *  ring, and tell CPU 1. The caller has found the slot free: bulk arms its endpoint only into a free
+ *  slot (arm_rx), and HID checks before it calls. */
+__attribute__((section(".ramfunc"))) static void publish_request(volatile dap_transport_t* transport, uint8_t tail,
+                                                                 uint8_t (*buffers)[DAP_SHARED_PACKET_SIZE],
+                                                                 uint8_t* next, const uint8_t* command,
+                                                                 uint32_t length) {
+    uint8_t const at = *next;
+    *next = dap_usb_next_slot(at, DAP_STAGE_REQUESTS);
+    memcpy(buffers[at], command, length);
+    transport->request_stage[tail] = at;
+    transport->requests.seq[tail] = dap_shared.next_request_seq++;
+    __DMB();
+    transport->requests.len[tail] = (uint16_t)length;
+    __DMB();
+    transport->requests.tail = dap_usb_next_slot(tail, REQUEST_SLOTS);
+    signal_core1();
 }
 
 /** DAP_TransferAbort skips the queue on either transport: it has to reach the transfer running now,
@@ -111,15 +120,7 @@ __attribute__((section(".ramfunc"))) void tud_vendor_rx_cb(uint8_t index, const 
     if (buffer != dap_shared.request[dap_shared.rx_armed_slot]) {
         return;
     }
-
-    uint8_t const tail = dap_shared.request_tail;
-    dap_shared.request_stage[tail] = stage_request(dap_stage.request, &stage_next, buffer, length);
-    dap_shared.request_seq[tail] = dap_shared.next_request_seq++;
-    __DMB();
-    dap_shared.request_len[tail] = (uint16_t)length;
-    __DMB();
-    dap_shared.request_tail = dap_usb_next_slot(dap_shared.request_tail, REQUEST_SLOTS);
-    signal_core1();
+    publish_request(&dap_shared.bulk, dap_shared.bulk.requests.tail, dap_stage.request, &stage_next, buffer, length);
     arm_rx();
 }
 
@@ -140,23 +141,12 @@ void tud_mount_cb(void) {
     transfer_abort();
 }
 
-/** The head bulk reply has left, or will not: its slot goes back to CPU 1, which may be waiting for
- *  one. */
-__attribute__((section(".ramfunc"))) static void bulk_reply_sent(void) {
+/** The head reply has left, or will not: its slot goes back to CPU 1, which may be waiting for one. */
+__attribute__((section(".ramfunc"))) static void reply_sent(volatile dap_queue_t* replies, volatile bool* in_flight) {
     // The slot's bytes are read before CPU 1 can write the next reply into it.
     __DMB();
-    dap_shared.response_head = dap_usb_slot_release(dap_shared.response_len, dap_shared.response_head, REQUEST_SLOTS);
-    bulk_reply_in_flight = false;
-    __DMB();
-    signal_core1();
-}
-
-/** The same for the head HID reply. */
-__attribute__((section(".ramfunc"))) static void hid_reply_sent(void) {
-    __DMB();
-    dap_shared.hid_response_head =
-        dap_usb_slot_release(dap_shared.hid_response_len, dap_shared.hid_response_head, REQUEST_SLOTS);
-    hid_reply_in_flight = false;
+    dap_queue_release(replies, replies->head);
+    *in_flight = false;
     __DMB();
     signal_core1();
 }
@@ -168,7 +158,7 @@ __attribute__((section(".ramfunc"))) void tud_vendor_tx_cb(uint8_t index, uint32
         return;
     }
     if (bulk_reply_in_flight) {
-        bulk_reply_sent();
+        reply_sent(&dap_shared.bulk.replies, &bulk_reply_in_flight);
         send_bulk_head();
     }
 }
@@ -211,41 +201,35 @@ __attribute__((section(".ramfunc"))) static void usb_transport_task(void) {
  *  next request can arrive without the loop coming round. */
 __attribute__((section(".ramfunc"))) static void arm_rx(void) {
     if (debug_present && tud_vendor_mounted()) {
-        (void)dap_usb_arm_rx(dap_usb_slot_free(dap_shared.request_len, dap_shared.request_tail),
-                             dap_shared.request_tail, &dap_shared.rx_armed_slot, start_rx, dap_shared.request);
+        (void)dap_usb_arm_rx(dap_queue_room(&dap_shared.bulk.requests), dap_shared.bulk.requests.tail,
+                             &dap_shared.rx_armed_slot, start_rx, dap_shared.request);
     }
 }
 
-/** Starts the head bulk reply if CPU 1 has published it and none is on its way. The completion
- *  callback calls it as well, so a reply already waiting leaves without the loop coming round. */
-__attribute__((section(".ramfunc"))) static void send_bulk_head(void) {
-    uint8_t const head = dap_shared.response_head;
-    uint16_t const length = dap_shared.response_len[head];
+/** Starts the head reply if CPU 1 has published it and none is on its way. The completion callbacks
+ *  call it as well, so a reply already waiting leaves without the loop coming round. */
+__attribute__((section(".ramfunc"))) static void send_reply(volatile dap_queue_t* replies, volatile bool* in_flight,
+                                                            dap_usb_tx_start_fn start, void* buffers) {
+    uint8_t const head = replies->head;
+    uint16_t const length = replies->len[head];
     if (length == 0U) {
         return;
     }
     __DMB();
     // An unconfigured device has no host to take this reply, including one CPU 1 just finished.
-    if (!tud_mounted() || dap_usb_stale(dap_shared.response_seq[head], dap_shared.first_live_seq)) {
-        bulk_reply_sent();
+    if (!tud_mounted() || dap_usb_stale(replies->seq[head], dap_shared.first_live_seq)) {
+        reply_sent(replies, in_flight);
         return;
     }
-    (void)dap_usb_start_tx(&bulk_reply_in_flight, head, length, start_bulk_tx, dap_shared.response);
+    (void)dap_usb_start_tx(in_flight, head, length, start, buffers);
 }
 
-/** The same for the head HID reply. */
+__attribute__((section(".ramfunc"))) static void send_bulk_head(void) {
+    send_reply(&dap_shared.bulk.replies, &bulk_reply_in_flight, start_bulk_tx, dap_shared.response);
+}
+
 __attribute__((section(".ramfunc"))) static void send_hid_head(void) {
-    uint8_t const head = dap_shared.hid_response_head;
-    uint16_t const length = dap_shared.hid_response_len[head];
-    if (length == 0U) {
-        return;
-    }
-    __DMB();
-    if (!tud_mounted() || dap_usb_stale(dap_shared.hid_response_seq[head], dap_shared.first_live_seq)) {
-        hid_reply_sent();
-        return;
-    }
-    (void)dap_usb_start_tx(&hid_reply_in_flight, head, length, start_hid_tx, dap_stage.hid_response);
+    send_reply(&dap_shared.hid.replies, &hid_reply_in_flight, start_hid_tx, dap_stage.hid_response);
 }
 
 __attribute__((section(".ramfunc"), noinline)) static void send_head(void) {
@@ -306,9 +290,8 @@ __attribute__((section(".ramfunc"))) static bool lab_hammer(void) {
 #endif
 
 __attribute__((section(".ramfunc"))) static bool queued_work(void) {
-    bool const reply_waiting =
-        (!bulk_reply_in_flight && !dap_usb_slot_free(dap_shared.response_len, dap_shared.response_head)) ||
-        (!hid_reply_in_flight && !dap_usb_slot_free(dap_shared.hid_response_len, dap_shared.hid_response_head));
+    bool const reply_waiting = (!bulk_reply_in_flight && dap_queue_waiting(&dap_shared.bulk.replies)) ||
+                               (!hid_reply_in_flight && dap_queue_waiting(&dap_shared.hid.replies));
     return reply_waiting || energy_work_waiting() || disconnect_requested || tud_task_event_ready() || aux_has_work() ||
            usb_speed_waiting();
 }
@@ -366,18 +349,11 @@ __attribute__((section(".ramfunc"))) void tud_hid_set_report_cb(uint8_t instance
     }
     // Full only for a host with more reports outstanding than the packet count it was told.
     // TinyUSB re-arms the endpoint when this returns, so there is nowhere to hold the report.
-    uint8_t const tail = dap_shared.hid_request_tail;
-    if (!dap_usb_slot_free(dap_shared.hid_request_len, tail)) {
+    uint8_t const tail = dap_shared.hid.requests.tail;
+    if (dap_shared.hid.requests.len[tail] != 0U) {
         return;
     }
-
-    dap_shared.hid_request_stage[tail] = stage_request(dap_stage.hid_request, &hid_stage_next, buffer, bufsize);
-    dap_shared.hid_request_seq[tail] = dap_shared.next_request_seq++;
-    __DMB();
-    dap_shared.hid_request_len[tail] = bufsize;
-    __DMB();
-    dap_shared.hid_request_tail = dap_usb_next_slot(tail, REQUEST_SLOTS);
-    signal_core1();
+    publish_request(&dap_shared.hid, tail, dap_stage.hid_request, &hid_stage_next, buffer, bufsize);
 }
 
 __attribute__((section(".ramfunc"))) void tud_hid_report_complete_cb(uint8_t instance, uint8_t const* report,
@@ -386,7 +362,7 @@ __attribute__((section(".ramfunc"))) void tud_hid_report_complete_cb(uint8_t ins
     (void)report;
     (void)len;
     if (hid_reply_in_flight) {
-        hid_reply_sent();
+        reply_sent(&dap_shared.hid.replies, &hid_reply_in_flight);
         send_hid_head();
     }
 }

@@ -159,14 +159,14 @@ def check_idle_rearm(c, elf, symbols, offsets):
 def check_idle_reply(c, elf, symbols, offsets):
     """A reply CPU 1 has published keeps CPU 0's loop from waiting until it is on its way, on either
     transport: an endpoint that refused it raises no event to retry it (src/main.c, queued_work)."""
-    for ring in (None, "response", "hid_response"):
+    for transport in (None, "bulk", "hid"):
         probe = machine(elf, symbols)
         shared = symbols["dap_shared"][0]
         for name in ("usb_pending", "active_mode"):
             if name in probe.sym:
                 probe.uc.mem_write(probe.sym[name], b"\xff")
-        if ring is not None:
-            probe.uc.mem_write(shared + offsets[f"{ring}_len"], (4).to_bytes(2, "little"))
+        if transport is not None:
+            probe.uc.mem_write(shared + offsets[f"{transport}.replies.len"], (4).to_bytes(2, "little"))
         state = {"tasks": 0, "waits": 0, "offered": 0}
         stubbed = {probe.sym[name] for name in ("energy_control_task", "energy_range_retry_task", "dio_edges_task",
                                                "aux_task", "reboot_poll", "tud_task_event_ready", "vcom_ready",
@@ -196,11 +196,11 @@ def check_idle_reply(c, elf, symbols, offsets):
         probe.uc.hook_add(UC_HOOK_CODE, hook)
         probe.uc.ctl_flush_tb()
         probe.call("serve", timeout_insns=8000)
-        if ring is None:
+        if transport is None:
             c.check(state["waits"] == 1 and state["offered"] == 0, f"idle with no reply waiting: {state}")
         else:
             c.check(state["waits"] == 0 and state["tasks"] == 3 and state["offered"] >= 2,
-                    f"idle with a refused {ring} reply waiting: {state}")
+                    f"idle with a refused {transport} reply waiting: {state}")
     c.note("CPU 0 idle: a refused bulk or HID reply keeps the loop offering it; none waiting lets it wait")
 
 

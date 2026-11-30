@@ -79,7 +79,7 @@ def check_sequences(c, elf0, elf1, symbols0, symbols1, fields, slots):
                 usb.call0("tud_mount_cb")
                 c.check(usb.get("first_live_seq") == seq, "configuration generation differs from arrival oracle")
             published = sum(usb.cpu0.uc.mem_read(usb.shared[0] + fields[ring] + slot * 2, 2) != b"\x00\x00"
-                            for ring in ("response_len", "hid_response_len") for slot in range(slots))
+                            for ring in ("bulk.replies.len", "hid.replies.len") for slot in range(slots))
             c.check(published == len(replies[False]) + len(replies[True]),
                     f"USB lifecycle seed={seed} turn={turn}: lost/reused reply slot")
         for _ in range(slots * 6):
