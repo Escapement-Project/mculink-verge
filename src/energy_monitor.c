@@ -635,7 +635,6 @@ static void capture_quiet(bool quiet) {
 
 static void capture_stream_begin(struct energy_integration* energy) {
     struct energy_stream* const stream = &energy->stream;
-    stream->sent = stream->written;
     uint8_t levels = 0U;
     uint8_t const pins = dio_stream_pins(stream_dio_mask, &levels);
     energy_stream_header_t const header = {
@@ -656,7 +655,7 @@ static void capture_stream_begin(struct energy_integration* energy) {
         .rearm_between_pairs = energy->rearm_between_pairs,
         .high_range_only = energy->high_range_only,
     };
-    (void)energy_stream_begin(stream, &header);
+    energy_stream_begin(stream, &header);
 }
 
 __attribute__((noinline)) static void energy_capture_start(bool new_session) {

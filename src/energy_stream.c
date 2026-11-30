@@ -297,17 +297,14 @@ ENERGY_STREAM_INLINE void energy_stream_clock(struct energy_stream* stream, uint
     stream->ns_q32 = ((uint64_t)whole << 32U) | energy_stream_divide((uint64_t)left << 32U, clock_hz, &unused);
 }
 
-/** Whether the ring has room for a stream's header. A stream that has none does not start. */
-ENERGY_STREAM_INLINE bool energy_stream_room(struct energy_stream* stream) {
+/** Empties the ring for a new stream's header: what it still holds, an earlier stream's end
+ *  included, is dropped unsent. `sent` is CPU 0's loop's, so the caller is that loop, or holds it
+ *  off (`stream_held`). */
+ENERGY_STREAM_INLINE void energy_stream_clear(struct energy_stream* stream) {
+    stream->sent = stream->written;
     stream->open_pairs = 0U;
     stream->open_dropped = false;
     stream->gap = 0U;
-    if (energy_stream_free(stream) == 0U) {
-        stream->active = false;
-        stream->edge_mask = 0U;
-        return false;
-    }
-    return true;
 }
 
 /** Publishes the header the caller wrote, `length` bytes, and starts the stream: the pins in
@@ -368,11 +365,9 @@ ENERGY_STREAM_RAMFUNC __attribute__((noinline)) uint8_t energy_stream_mark(struc
     return result;
 }
 
-ENERGY_STREAM_RAMFUNC __attribute__((noinline)) bool energy_stream_begin(struct energy_stream* stream,
+ENERGY_STREAM_RAMFUNC __attribute__((noinline)) void energy_stream_begin(struct energy_stream* stream,
                                                                          energy_stream_header_t const* header) {
-    if (!energy_stream_room(stream)) {
-        return false;
-    }
+    energy_stream_clear(stream);
     stream->pairless = false;
     uint8_t* out = energy_stream_slot(stream);
     *out++ = ENERGY_STREAM_HEADER;
@@ -403,15 +398,12 @@ ENERGY_STREAM_RAMFUNC __attribute__((noinline)) bool energy_stream_begin(struct 
                        (header->high_range_only ? 4U : 0U));
     out = energy_stream_u32(out, header->previous_known ? header->previous_na : 0U);
     energy_stream_opened(stream, ENERGY_STREAM_HEADER_BYTES, header->dio_mask, header->dio_levels, header->dio_stamp);
-    return true;
 }
 
-ENERGY_STREAM_RAMFUNC __attribute__((noinline)) bool energy_stream_begin_dio(struct energy_stream* stream,
+ENERGY_STREAM_RAMFUNC __attribute__((noinline)) void energy_stream_begin_dio(struct energy_stream* stream,
                                                                              uint32_t clock_hz, uint8_t dio_mask,
                                                                              uint8_t dio_levels, uint32_t dio_stamp) {
-    if (!energy_stream_room(stream)) {
-        return false;
-    }
+    energy_stream_clear(stream);
     stream->pairless = true;
     stream->next_sequence = 0U;
     stream->next_raw = dio_stamp;
@@ -429,7 +421,6 @@ ENERGY_STREAM_RAMFUNC __attribute__((noinline)) bool energy_stream_begin_dio(str
     *out++ = (uint8_t)(dio_levels & dio_mask);
     (void)energy_stream_u16(out, (dio_mask != 0U) ? energy_stream_edge_resolution(clock_hz) : 0U);
     energy_stream_opened(stream, ENERGY_STREAM_DIO_HEADER_BYTES, dio_mask, dio_levels, dio_stamp);
-    return true;
 }
 
 ENERGY_STREAM_RAMFUNC __attribute__((noinline)) void energy_stream_end(struct energy_stream* stream, uint8_t reason,

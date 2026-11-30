@@ -55,7 +55,7 @@ static void start(struct energy_stream* stream, uint32_t started_raw, bool strea
             .previous_low = true, .low = &low, .high = &high,
             .capture_id = &test_id, .dio_mask = 0U, .dio_levels = 5U, .edge_resolution_ns = 0U,
             .switch_weight_q16 = 24576U, .rearm_between_pairs = true};
-        assert(energy_stream_begin(stream, &header));
+        energy_stream_begin(stream, &header);
     }
     energy_stream_timeline_run(stream, true, CLOCK_HZ, TICKS, started_raw);
 }
@@ -87,7 +87,7 @@ static void test_high_range_only_header(void) {
         .clock_hz = CLOCK_HZ, .period = PERIOD, .setting = 1U, .full_scale_mv = 3000U, .first_sequence = 1U,
         .previous_low = false, .low = &low, .high = &high, .capture_id = &test_id, .switch_weight_q16 = 24576U,
         .rearm_between_pairs = true, .high_range_only = true};
-    assert(energy_stream_begin(&stream, &header));
+    energy_stream_begin(&stream, &header);
     uint16_t length = 0U;
     uint8_t const* m = take(&stream, &length);
     assert(m != NULL && length == ENERGY_STREAM_HEADER_BYTES && m[17] == 0U && m[98] == 5U);
@@ -109,7 +109,7 @@ static void test_identified_header(void) {
         .clock_hz = CLOCK_HZ, .period = 96000U, .setting = 1U, .full_scale_mv = 3000U, .first_sequence = 1U,
         .previous_low = true, .low = &low, .high = &high, .capture_id = &id,
         .switch_weight_q16 = 32768U, .previous_known = true, .previous_na = 1234567U};
-    assert(energy_stream_begin(&stream, &header));
+    energy_stream_begin(&stream, &header);
     uint16_t length = 0U;
     uint8_t const* message = take(&stream, &length);
     assert(message != NULL && length == 103U && message[1] == 4U);
@@ -427,7 +427,7 @@ static void test_untimed(void) {
         .clock_hz = CLOCK_HZ, .period = PERIOD, .setting = 1U, .full_scale_mv = 3000U, .first_sequence = s + 1U,
         .previous_low = true, .low = &low, .high = &high,
         .capture_id = &test_id, .dio_mask = 0U, .dio_levels = 0U, .edge_resolution_ns = 0U};
-    assert(energy_stream_begin(&stream, &header));
+    energy_stream_begin(&stream, &header);
     uint16_t length = 0U;
     (void)take(&stream, &length);
     energy_stream_batch_begin(&stream, s);
@@ -478,7 +478,7 @@ static void start_edges(struct energy_stream* stream, uint32_t started_raw, uint
         .previous_low = true, .low = &low, .high = &high,
         .capture_id = &test_id, .dio_mask = mask, .dio_levels = levels,
         .dio_stamp = header_raw, .edge_resolution_ns = energy_stream_edge_resolution(CLOCK_HZ)};
-    assert(energy_stream_begin(stream, &header));
+    energy_stream_begin(stream, &header);
     energy_stream_timeline_run(stream, true, CLOCK_HZ, TICKS, started_raw);
     edge_entry(stream, sync_raw, 0U, 0U, levels, SYNC | CLEARED(mask));
 }
@@ -693,7 +693,7 @@ static void test_edges_lost(void) {
     edge_entry(&stream, 32000U, 0x02U, 0x00U, 0x02U, 0U);
     energy_stream_header_t const header = {.clock_hz = CLOCK_HZ, .period = 96000U, .low = &low, .high = &high,
         .capture_id = &test_id, .dio_mask = 0x02U};
-    assert(energy_stream_begin(&stream, &header));
+    energy_stream_begin(&stream, &header);
     energy_stream_pause(&stream);
     m = take(&stream, &length);
     assert(m != NULL && m[0] == 0xA1U && take(&stream, &length) == NULL);
@@ -703,7 +703,7 @@ static void test_edges_lost(void) {
     }
     energy_stream_header_t const none = {.clock_hz = CLOCK_HZ, .period = 96000U, .low = &low, .high = &high,
         .capture_id = &test_id, .dio_mask = 0U};
-    assert(energy_stream_begin(&stream, &none));
+    energy_stream_begin(&stream, &none);
     (void)take(&stream, &length);
     edge_entry(&stream, 33000U, 0x02U, 0x00U, 0x02U, 0U);
     energy_stream_pause(&stream);
@@ -765,7 +765,7 @@ static void test_edges_lost_at_begin(void) {
         .clock_hz = CLOCK_HZ, .period = PERIOD, .low = &low, .high = &high,
         .capture_id = &test_id, .dio_mask = 0x01U, .dio_levels = 0x01U,
         .dio_stamp = 3000U, .edge_resolution_ns = energy_stream_edge_resolution(CLOCK_HZ)};
-    assert(energy_stream_begin(&stream, &header));
+    energy_stream_begin(&stream, &header);
     energy_stream_timeline_run(&stream, true, CLOCK_HZ, TICKS, 1000U);
     lost_entry(&stream, 3500U, 2500U, 0x00U, 0x00U, 0x00U, LOST | SYNC | CLEARED(0x01U));
     uint16_t length = 0U;
@@ -997,7 +997,7 @@ static void test_marks_lost_per_stream(void) {
     }
     energy_stream_header_t const header = {.clock_hz = CLOCK_HZ, .period = 96000U, .low = &low, .high = &high,
         .capture_id = &test_id};
-    assert(energy_stream_begin(&stream, &header));
+    energy_stream_begin(&stream, &header);
     (void)take(&stream, &length);
     assert(mark(&stream, TICKS + 100U, 100U, "fresh") == ENERGY_STREAM_MARK_SENT);
     energy_stream_close(&stream);
@@ -1043,7 +1043,7 @@ static void test_marks_early(void) {
     energy_stream_timeline_prepare(&stream, 1U);
     energy_stream_header_t const header = {.clock_hz = CLOCK_HZ, .period = 96000U, .low = &low, .high = &high,
         .capture_id = &test_id};
-    assert(energy_stream_begin(&stream, &header));
+    energy_stream_begin(&stream, &header);
     (void)take(&stream, &length);
     assert(mark(&stream, 123U, 1U, "pending") == ENERGY_STREAM_MARK_SENT);
     energy_stream_end(&stream, 4U, 0U);
@@ -1057,7 +1057,7 @@ static void test_marks_early(void) {
 static void test_dio_header(void) {
     static struct energy_stream stream;
     reset_stream(&stream);
-    assert(energy_stream_begin_dio(&stream, CLOCK_HZ, 0x05U, 0x07U, 1234U));
+    energy_stream_begin_dio(&stream, CLOCK_HZ, 0x05U, 0x07U, 1234U);
     uint16_t length = 0U;
     uint8_t const* m = take(&stream, &length);
     assert(m != NULL && length == ENERGY_STREAM_DIO_HEADER_BYTES);
@@ -1071,7 +1071,7 @@ static void test_dio_header(void) {
     assert(u64(m + 6) == 0U);
 
     reset_stream(&stream);
-    assert(energy_stream_begin_dio(&stream, CLOCK_HZ, 0U, 0x0FU, 0U));
+    energy_stream_begin_dio(&stream, CLOCK_HZ, 0U, 0x0FU, 0U);
     m = take(&stream, &length);
     assert(m[6] == 0U && m[7] == 0U && u16(m + 8) == 0U);
 }
@@ -1082,7 +1082,7 @@ static void test_dio_origin(void) {
     static struct energy_stream stream;
     uint32_t const header_raw = 0xFFFF0000U;
     reset_stream(&stream);
-    assert(energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, header_raw));
+    energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, header_raw);
     uint16_t length = 0U;
     (void)take(&stream, &length);
     edge_entry(&stream, header_raw + 100U, 0U, 0U, 0x00U, SYNC | CLEARED(0x01U));
@@ -1124,7 +1124,7 @@ static void test_dio_end_after_its_edges(void) {
     static struct energy_stream stream;
     uint32_t const header_raw = 1000U;
     reset_stream(&stream);
-    assert(energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, header_raw));
+    energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, header_raw);
     uint16_t length = 0U;
     (void)take(&stream, &length);
     edge_entry(&stream, header_raw + 100U, 0U, 0U, 0x00U, SYNC | CLEARED(0x01U));
@@ -1142,7 +1142,7 @@ static void test_dio_end_after_its_edges(void) {
     // A stream begun after that one, and ended before its sync run, ends at its own origin: the
     // edge the last stream knew is not its.
     uint32_t const second_raw = header_raw + 6000U;
-    assert(energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, second_raw));
+    energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, second_raw);
     (void)take(&stream, &length);
     energy_stream_dio_advance(&stream, second_raw + 10U);
     energy_stream_end(&stream, 1U, 0U);
@@ -1151,7 +1151,7 @@ static void test_dio_end_after_its_edges(void) {
     assert(take(&stream, &length) == NULL);
 
     reset_stream(&stream);
-    assert(energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, header_raw));
+    energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, header_raw);
     (void)take(&stream, &length);
     edge_entry(&stream, header_raw + 100U, 0U, 0U, 0x00U, SYNC | CLEARED(0x01U));
     energy_stream_dio_advance(&stream, header_raw + 5000U);
@@ -1178,7 +1178,7 @@ static void test_dio_time(void) {
     static struct energy_stream stream;
     uint32_t const header_raw = 1000U;
     reset_stream(&stream);
-    assert(energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, header_raw));
+    energy_stream_begin_dio(&stream, CLOCK_HZ, 0x01U, 0x00U, header_raw);
     uint16_t length = 0U;
     (void)take(&stream, &length);
     edge_entry(&stream, header_raw + 100U, 0U, 0U, 0x00U, SYNC | CLEARED(0x01U));

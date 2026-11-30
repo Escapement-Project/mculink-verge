@@ -430,14 +430,14 @@ ENERGY_STREAM_INLINE bool energy_stream_marks_due(struct energy_stream const* st
     return (*timer - stream->marks[read & (ENERGY_STREAM_MARKS - 1U)].stamp) >= (stream->clock_hz / 100U);
 }
 
-/** The first message of a capture's stream. Starts the stream only if the ring had room for it. */
-bool energy_stream_begin(struct energy_stream* stream, energy_stream_header_t const* header);
+/** The first message of a capture's stream, after dropping what the ring still holds. */
+void energy_stream_begin(struct energy_stream* stream, energy_stream_header_t const* header);
 
 /** A DIO stream's first message, header format 5, on a board without energy capture
  *  (docs/host-interface.md, "DIO streams"): no capture, no pairs, and times from `dio_stamp`. Its
- *  owner keeps it from then on, and moves its origin on with energy_stream_dio_advance. Starts the
- *  stream only if the ring had room for it. */
-bool energy_stream_begin_dio(struct energy_stream* stream, uint32_t clock_hz, uint8_t dio_mask, uint8_t dio_levels,
+ *  owner keeps it from then on, and moves its origin on with energy_stream_dio_advance. What the
+ *  ring still holds is dropped first. */
+void energy_stream_begin_dio(struct energy_stream* stream, uint32_t clock_hz, uint8_t dio_mask, uint8_t dio_levels,
                              uint32_t dio_stamp);
 
 /** A DIO stream's origin moves to the stamping timer's `now`. Nothing else moves it, and a stamp

@@ -152,12 +152,10 @@ __attribute__((section(".ramfunc"))) static uint8_t dio_stream_start(struct ener
     }
     struct energy_stream* const stream = &energy->stream;
     stream_end_asked(energy);
-    stream->sent = stream->written;
     uint8_t levels = 0U;
     uint32_t stamp = 0U;
     uint8_t const pins = dio_edges_pins(local_request[2], &levels, &stamp);
-    // The ring was just emptied, so the header has room.
-    (void)energy_stream_begin_dio(stream, ENERGY_TIMER_HZ, pins, levels, stamp);
+    energy_stream_begin_dio(stream, ENERGY_TIMER_HZ, pins, levels, stamp);
     stream_expected = true;
     stream_synced = false;
     return 0U;
@@ -174,7 +172,6 @@ __attribute__((section(".ramfunc"))) static uint8_t capture_stream_start(struct 
         return 1U;
     }
     energy_stream_end(stream, ENERGY_STREAM_END_ASKED, energy->decoder.sequence);
-    stream->sent = stream->written;
     uint8_t levels = 0U;
     uint32_t stamp = 0U;
     uint8_t const pins = dio_edges_pins(local_request[2], &levels, &stamp);
@@ -198,8 +195,7 @@ __attribute__((section(".ramfunc"))) static uint8_t capture_stream_start(struct 
         .previous_na = energy->previous_na,
         .high_range_only = energy->high_range_only,
     };
-    // The ring was just emptied, so the header has room.
-    (void)energy_stream_begin(stream, &header);
+    energy_stream_begin(stream, &header);
     stream_expected = true;
     stream_synced = false;
     return 0U;
