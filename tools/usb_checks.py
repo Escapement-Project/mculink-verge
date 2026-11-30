@@ -4,6 +4,7 @@ from cycles import Model, RETURN_MAGIC, SCRATCH, STACK_TOP, build, dap_setup, u1
 from energy_checks import machine
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+from image_support import Checker, model_syscon, shared_offsets, short_enums, symbols_with_size
 
 
 TUSB_SPEED_FULL, TUSB_SPEED_HIGH = 0, 2
@@ -640,9 +641,9 @@ def check_aux(c, elf0, elf1, symbols0, symbols1, fields):
 CTIMER4_TC = 0x4002A008
 
 
-def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
-    """The stream on Verge Aux, CPU 0's side: 0x90 modes 7 and 10, which CPU 0 answers itself once CPU 1
-    holds none of the capture state, and the messages it sends after replies."""
+def aux_helpers(elf0, elf1, symbols0, symbols1, fields, layout):
+    """The Verge Aux stream checks' helpers: a fresh pair of machines, a capture field, a capture CPU 1
+    started, a published message, a request arriving, and what aux_task sends."""
     instance = 1
 
     def fresh():
@@ -702,6 +703,11 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
             usb.call0("aux_task")
         return usb.aux_sent[start:]
 
+    return fresh, field, capture, publish, arrive, drain
+
+
+def check_aux_mode_results(c, helpers):
+    fresh, field, capture, publish, arrive, drain = helpers
     for available, running, error, payload, want in (
             (0, 1, 0, b"\x90\x0a\x00", b"\x90\x00\x03"), (1, 0, 0, b"\x90\x0a\x00", b"\x90\x00\x01"),
             (1, 1, 1, b"\x90\x0a\x00", b"\x90\x00\x07"), (1, 1, 0, b"\x90\x0a", b"\xff"),
@@ -716,6 +722,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
         sent = drain(usb)
         c.check(sent == [want], f"aux {payload.hex()} with available {available}, running {running}, error {error}: {[m.hex() for m in sent]}")
 
+
+def check_aux_dio_stream(c, helpers, symbols0):
+    fresh, field, capture, publish, arrive, drain = helpers
     # A DIO stream, mode 15, where the pin interrupts are and energy capture is not: its reply, then
     # a format 5 header for the pins asked, after anything queued is dropped; mode 7 ends it with
     # reason 1 and no last pair. With energy capture, or without the interrupts, it is refused, and a
@@ -747,6 +756,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
         end = b"\xa2\x01" + bytes(4) + (1_000_000).to_bytes(8, "little")
         c.check(sent == [b"\x90\x00\x00", end], f"DIO stream end: {[m.hex() for m in sent]}")
 
+
+def check_aux_protected_attach(c, helpers, symbols0, layout):
+    fresh, field, capture, publish, arrive, drain = helpers
     # A protected attach discards A's pending header and binds B's identity to the first new header.
     token = bytes(range(16)) + (2).to_bytes(8, "little")
     stale = bytes(range(16)) + (1).to_bytes(8, "little")
@@ -791,6 +803,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
         arrive(usb, b"\x90\x0d" + candidate)
         c.check(drain(usb) == [bytes([0x90, 0, result])], "conditional stream cleanup hung after fault")
 
+
+def check_aux_identity_sweep(c, helpers, symbols0, layout):
+    fresh, field, capture, publish, arrive, drain = helpers
     # CPU1 may publish a nonstream replacement after quiet release. An odd sequence prevents
     # a mixed token from authorizing mode13 at any instruction in its snapshot/comparison.
     a = bytes([0x11]) * 16 + (1).to_bytes(8, "little")
@@ -839,6 +854,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
         sent += drain(usb)
         c.check(sent == [b"\x90\x00\x08"], f"partial identity at instruction {cut} accepted {sent}")
 
+
+def check_aux_reply_header_end(c, helpers):
+    fresh, field, capture, publish, arrive, drain = helpers
     # Mode 10 on a running capture: the reply, then the header from the next pair, then pairs.
     usb = fresh()
     capture(usb)
@@ -877,6 +895,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
     sent = drain(usb)
     c.check(sent == [b"\x90\x00\x00", b"\xa2\x01" + (41).to_bytes(4, "little")], f"mode 7 sent {[m.hex() for m in sent]}")
 
+
+def check_aux_cpu1_holds_state(c, helpers):
+    fresh, field, capture, publish, arrive, drain = helpers
     # CPU 1 holds the capture state for good when nothing runs, from boot and after a stop: modes 7 and
     # 10 answer without it. Inside a command, around a supply read, the capture runs and they wait,
     # without CPU 0 spinning; so they do while a start has not yet given its timeline.
@@ -899,6 +920,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
         field(usb, "stream.timeline_pending", 0, 1)
         c.check(drain(usb)[:1] == [b"\x90\x00\x00"], "mode 10 did not run once CPU 1 let go")
 
+
+def check_aux_failed_stream_end(c, helpers):
+    fresh, field, capture, publish, arrive, drain = helpers
     # A failure that left CPU 0 owning the state: its loop ends the stream. Not while CPU 1 holds the
     # state, asked for quiet or inside a start that has yet to give its timeline: it still writes
     # the stream then.
@@ -918,6 +942,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
     sent = drain(usb)
     c.check(sent == [b"\xa2\x04" + (41).to_bytes(4, "little")], f"a failed capture's stream ended with {[m.hex() for m in sent]}")
 
+
+def check_aux_markers(c, helpers, symbols0):
+    fresh, field, capture, publish, arrive, drain = helpers
     # Markers (0x94): CPU 1 records one while a stream runs, stamped by CTimer 4, and CPU 0's loop
     # sends it once it has waited 10 ms. CPU 1 reaches the capture state in CPU 0's SRAM.
     energy_size = symbols0["energy_integration"][1]
@@ -964,6 +991,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
         c.check(sent == [want], f"marker {payload[:7].hex()} with available {available}, running {running}, "
                 f"streaming {streaming}: {[m.hex() for m in sent]}")
 
+
+def check_aux_reconfiguration(c, helpers):
+    fresh, field, capture, publish, arrive, drain = helpers
     # After a configuration, messages are a gone host's until a header this configuration asked for:
     # one it did not, from a request that ran across the reset, is dropped too. Unconfigured, all are.
     usb = fresh()
@@ -988,6 +1018,9 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
     c.check(drain(usb) == [] and field(usb, "stream.sent") == field(usb, "stream.written"),
             "messages kept while the interface was unconfigured")
 
+
+def check_aux_mode_9_order(c, helpers):
+    fresh, field, capture, publish, arrive, drain = helpers
     # A mode 9 request out: messages wait until its reply has gone.
     usb = fresh()
     usb.call0("tud_mount_cb")
@@ -998,6 +1031,22 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
     sent = drain(usb)
     c.check(len(sent) == 2 and sent[0][:2] == b"\x90\x00" and sent[1][0] == 0xA1,
             f"mode 9 then its header sent {[m[:4].hex() for m in sent]}")
+
+
+def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
+    """The stream on Verge Aux, CPU 0's side: 0x90 modes 7 and 10, which CPU 0 answers itself once CPU 1
+    holds none of the capture state, and the messages it sends after replies."""
+    helpers = aux_helpers(elf0, elf1, symbols0, symbols1, fields, layout)
+    check_aux_mode_results(c, helpers)
+    check_aux_dio_stream(c, helpers, symbols0)
+    check_aux_protected_attach(c, helpers, symbols0, layout)
+    check_aux_identity_sweep(c, helpers, symbols0, layout)
+    check_aux_reply_header_end(c, helpers)
+    check_aux_cpu1_holds_state(c, helpers)
+    check_aux_failed_stream_end(c, helpers)
+    check_aux_markers(c, helpers, symbols0)
+    check_aux_reconfiguration(c, helpers)
+    check_aux_mode_9_order(c, helpers)
     c.note("stream on Verge Aux: modes 10 and 7 on CPU 0 with each result, waiting for CPU 1, reply before header,"
            " end after mode 7, gone hosts' and unconfigured messages dropped, mode 9's reply first, markers from CPU 1"
            " sent after 10 ms with each refusal")
@@ -1006,7 +1055,7 @@ def check_aux_stream(c, elf0, elf1, symbols0, symbols1, fields, layout):
 def check_queue_status(c, elf0, symbols0, slots):
     """The queue status view (vendor request 0x04, wValue 1) reports each ring's indices and lengths in
     the order tools/dap.py reads them."""
-    from image import shared_offsets, short_enums
+    from image_support import shared_offsets, short_enums
     from usb_idle_checks import Mailbox
 
     rings = [f"{t}.{q}" for t in ("bulk", "hid") for q in ("requests", "replies")]
@@ -1048,3 +1097,118 @@ def check_queue_status(c, elf0, symbols0, slots):
     expected += b"".join(u16(lengths[r][slot]) for slot in range(slots) for r in order)
     c.check(handed == [expected], f"queue status view {handed[0].hex() if handed else None}, wanted {expected.hex()}")
 
+
+def check_hid_padding(c: Checker, elf: str, slots: int) -> None:
+    from energy_checks import machine
+
+    sym = symbols_with_size(elf)
+    if not c.check("dap_task" in sym, "CPU1 command task missing from HID checks"):
+        return
+    names = ("hid.requests.len", "hid.requests.seq", "hid.request_stage", "hid.requests.head", "hid.replies.tail",
+             "hid.replies.len")
+    fields = shared_offsets(slots, *names, small_enums=short_enums(elf))
+    stage = shared_offsets(slots, "hid_request", "hid_response", "hid_response[1]",
+                           small_enums=short_enums(elf), struct_type="dap_stage_t")
+    stride = stage["hid_response[1]"] - stage["hid_response"]
+    own, own_size = sym["response_copy"]
+    probe = machine(elf, sym)
+    shared = probe.sym["dap_shared"]
+    staging = probe.sym["dap_stage"]
+    # Each round reuses every reply slot. A one-byte Info retains a stale ff selector.
+    for payload, prefix in ((b"\x00\x02", None), (b"\x7e", b"\xff"),
+                            (b"\x00", b"\xff"), (b"\x00\xff", b"\x00\x02\x40\x00")):
+        for slot in range(slots):
+            # The reply ring's tail and the stage buffer differ from the request's slot, as they drift
+            # apart once a reconfiguration drops a stale command.
+            out, staged = (slot + 1) % slots, (slot + 2) % slots
+            probe.uc.mem_write(shared + fields["hid.requests.head"], bytes([slot]))
+            probe.uc.mem_write(shared + fields["hid.replies.tail"], bytes([out]))
+            probe.uc.mem_write(shared + fields["hid.requests.len"] + slot * 2, u16(len(payload)))
+            probe.uc.mem_write(shared + fields["hid.requests.seq"] + slot * 4, u32(1))
+            probe.uc.mem_write(shared + fields["hid.request_stage"] + slot, bytes([staged]))
+            probe.uc.mem_write(shared + fields["hid.replies.len"] + out * 2, u16(0))
+            request = staging + stage["hid_request"] + 512 * staged
+            probe.uc.mem_write(request, b"\xa5\xff" + b"\xa5" * 62)
+            probe.uc.mem_write(request, payload)
+            response = staging + stage["hid_response"] + stride * out
+            if prefix is None:
+                probe.uc.mem_write(response, b"\xa5" * 64)
+            probe.uc.mem_write(own, b"\x5a" * own_size)
+            probe.call("dap_task")
+            c.check(probe.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC, "HID command task did not return")
+            reply = bytes(probe.uc.mem_read(response, 64))
+            if prefix is None:
+                c.check(reply[0] == 0 and reply[1] > 4, "long HID fixture did not produce a string")
+                meaningful = 2 + reply[1]
+            else:
+                meaningful = len(prefix)
+                c.check(reply[:meaningful] == prefix, "HID payload or packet-size override changed")
+            c.check(reply[meaningful:] == bytes(64 - meaningful), "HID reply leaked its previous tail")
+            c.check(bytes(probe.uc.mem_read(shared + fields["hid.replies.len"] + out * 2, 2)) == u16(64),
+                    "HID reply did not publish a full report")
+            c.check(bytes(probe.uc.mem_read(own, 64)) == reply,
+                    "HID reply did not run in CPU 1's own packet-long buffer")
+    c.note("HID long/short/malformed Info replies, zero padding and packet size across all slots")
+
+
+def check_usb_transport(c: Checker, elf0: str, elf1: str, slots: int, code_lab: bool = False) -> None:
+    from usb_idle_checks import check_idle, check_idle_rearm, check_idle_reply, check_idle_serviced, check_reboot
+    from usb_lifecycle import check_sequences
+
+    fields = ("transfer_abort", "request", "bulk.requests.tail", "rx_armed_slot", "next_request_seq", "first_live_seq",
+              "bulk.replies.len", "bulk.replies.tail", "bulk.replies.seq", "bulk.replies.head", "hid.replies.len",
+              "hid.replies.tail", "hid.replies.seq", "hid.replies.head", "board", "jumpers", "bulk_packet_size", "energy_range_retry_pending", "energy_range_retry_enabled")
+    offsets = shared_offsets(slots, *fields, small_enums=short_enums(elf0))
+    check_idle(c, elf0, symbols_with_size(elf0), code_lab)
+    check_idle_rearm(c, elf0, symbols_with_size(elf0), offsets)
+    check_idle_reply(c, elf0, symbols_with_size(elf0), offsets)
+    check_idle_serviced(c, elf0, symbols_with_size(elf0))
+    check_reboot(c, elf0, symbols_with_size(elf0))
+    check_unconfigured(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets, slots)
+    check_transport(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets, slots)
+    check_queue_status(c, elf0, symbols_with_size(elf0), slots)
+    check_interfaces_apart(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets, slots)
+    check_completion_chains(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
+    check_full_speed(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
+    check_descriptors(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
+    check_rechirp(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
+    check_sequences(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets, slots)
+    check_aux(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
+    stream_shared = shared_offsets(slots, "energy_integration", "energy_available", "energy_dma_error",
+                                   "energy_control_ack", small_enums=short_enums(elf0))
+    stream_layout = shared_offsets(slots, "running", "setting", "full_scale_mv", "previous_low", "previous_known",
+                                   "previous_na", "switch_weight_q16", "rearm_between_pairs", "high_range_only",
+                                   "low_range",
+                                   "high_range", "decoder", "stream.written", "stream.sent", "stream.length",
+                                   "stream.active", "stream.next_sequence", "stream.period",
+                                   "stream.clock_hz", "stream.timeline_pending", "capture_id", "capture_id_sequence", small_enums=short_enums(elf0),
+                                   struct_type="struct energy_integration")
+    check_aux_stream(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets | stream_shared,
+                     stream_layout)
+    from dio_edges_checks import check_edge_rest, check_edge_spi
+    edge_shared = shared_offsets(slots, "energy_control_ack", "dio_spi_turns", "dio_spi_stamp",
+                                 small_enums=short_enums(elf0))
+    edge_layout = shared_offsets(slots, "stream", "stream.active", "stream.edge_mask", "stream.timeline_pending",
+                                 "stream.edge_begins", "stream.edge_entries_written", "stream.edge_entries_read",
+                                 "stream.edge_entries", "stream.edge_dropped", "stream.edge_dropped_from",
+                                 small_enums=short_enums(elf0),
+                                 struct_type="struct energy_integration")
+    check_edge_rest(c, elf0, symbols_with_size(elf0), edge_shared, edge_layout)
+    check_edge_spi(c, elf0, symbols_with_size(elf0), edge_shared, edge_layout)
+    from dio_edges_checks import check_j8_edges
+    j8_shared = shared_offsets(slots, "energy_control_ack", "dio_spi_turns", "energy_available",
+                               small_enums=short_enums(elf0))
+    j8_layout = shared_offsets(slots, "stream", "stream.active", "stream.pairless", "stream.edge_mask",
+                               "stream.timeline_pending", "stream.edge_entries_written", "stream.edge_entries",
+                               "stream.next_raw", "stream.next_counts", small_enums=short_enums(elf0),
+                               struct_type="struct energy_integration")
+    check_j8_edges(c, elf0, symbols_with_size(elf0), j8_shared, j8_layout, model_syscon)
+    from dio_edges_checks import check_dio_time
+    time_layout = shared_offsets(slots, "stream", "stream.active", "stream.pairless", "stream.edge_mask",
+                                 "stream.timeline_pending", "stream.edge_waiting", "stream.edge_dropped",
+                                 "stream.edge_lost", "stream.edge_known", "stream.edge_begins",
+                                 "stream.edge_entries_written", "stream.edge_entries_read", "stream.edge_entries",
+                                 "stream.written", "stream.sent", "stream.length", "stream.next_raw",
+                                 "stream.next_counts", "stream.clock_hz", small_enums=short_enums(elf0),
+                                 struct_type="struct energy_integration")
+    check_dio_time(c, elf0, symbols_with_size(elf0), edge_shared, time_layout)

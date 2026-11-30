@@ -8,6 +8,7 @@ from energy_checks import Dma, ENERGY_MASK, SWO_MASK, machine
 from cycles import RETURN_MAGIC, SCRATCH, u32
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+from image_support import Checker, shared_offsets, short_enums, symbols_with_size
 
 
 def check_dma(c, elf, symbols, offsets):
@@ -408,3 +409,11 @@ def check_ring_flags(c, elf, symbols, offsets):
     probe.uc.hook_del(hook)
     c.note("ring flags: SWO and console counts by alternating flags, lost reported before the clear, console"
            " restart, an overtaken console reader and one the interrupt overtook")
+
+
+def check_console_recovery(c: Checker, elf: str, slots: int) -> None:
+
+    offsets = shared_offsets(slots, "dma_table", "swo_segments", "swo_lost", small_enums=short_enums(elf))
+    check_dma(c, elf, symbols_with_size(elf), offsets)
+    check_line(c, elf, symbols_with_size(elf))
+    check_ring_flags(c, elf, symbols_with_size(elf), offsets)

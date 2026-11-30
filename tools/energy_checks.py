@@ -6,6 +6,7 @@ import struct
 from cycles import Machine, Model, RETURN_MAGIC, SCRATCH, Target, sections, symbols, u32
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R0
+from image_support import Checker, model_syscon, shared_offsets, short_enums, symbols_with_size
 
 DMA_BASE = 0x40082000
 ENERGY_MASK = 1 << 21
@@ -668,11 +669,30 @@ def power_pw(voltage_code):
     return mv * (SHUNT_NA - (mv * DIVIDER_NA_PER_MV_Q16 >> 16))
 
 
-def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_syscon):
-    symbols = symbols1
+def result(command, code):
+    """A FIFO word as the ADC leaves it: command `command`'s result, `code`."""
+    return 0x80070000 | command << 24 | code
 
-    def result(command, code):
-        return 0x80070000 | command << 24 | code
+
+AVERAGE_LIMITS = ((4546, 7), (9036, 6), (17840, 5), (34786, 4), (66254, 3), (100000, 2))
+# Each limit's last request and the next, and the segment sizes' boundaries.
+BOUNDARY_RATES = (1, 10, 1000, 4546, 4547, 4548, 4571, 4572, 9036, 9037, 9143, 9144, 17842, 17843, 18285, 18286,
+                  34794, 34795, 36576, 36577, 66283, 66284, 73135, 73136, 100000)
+
+
+def check_command_words(c, words, average, calibration):
+    tail = 0 if calibration else 2
+    # Voltage and current as one dual single-ended conversion of CH0 (CMDL[CTYPE] 3), both
+    # sampling for ADCK11 (CMDH[STS] 3).
+    expected = (0xE0, (tail << 24) | (average << 12) | (3 << 8))
+    c.check(words[:2] == expected, "ADC voltage/current channel, resolution, averaging, timing or chain changed")
+    if not calibration:
+        c.check(words[2:4] == (0x82, 0), "ADC range command is not a fresh unaveraged side-A conversion")
+
+
+def make_setup(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_syscon):
+    """A factory for check_samples' fixtures: each call builds a fresh pair of machines."""
+    symbols = symbols1
 
     def setup(ranges=0):
         """`ranges` sets 0x90 mode 14's setting for the starts: automatic (0) unless said. None
@@ -772,28 +792,18 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
 
         return probe, dma, adc, put, get, local, written, feed, pause, total, hook
 
-    limits = ((4546, 7), (9036, 6), (17840, 5), (34786, 4), (66254, 3), (100000, 2))
-    # Each limit's last request and the next, and the segment sizes' boundaries.
-    rates = (1, 10, 1000, 4546, 4547, 4548, 4571, 4572, 9036, 9037, 9143, 9144, 17842, 17843, 18285, 18286, 34794,
-             34795, 36576, 36577, 66283, 66284, 73135, 73136, 100000)
+    return setup
 
-    def check_commands(words, average, calibration):
-        tail = 0 if calibration else 2
-        # Voltage and current as one dual single-ended conversion of CH0 (CMDL[CTYPE] 3), both
-        # sampling for ADCK11 (CMDH[STS] 3).
-        expected = (0xE0, (tail << 24) | (average << 12) | (3 << 8))
-        c.check(words[:2] == expected, "ADC voltage/current channel, resolution, averaging, timing or chain changed")
-        if not calibration:
-            c.check(words[2:4] == (0x82, 0), "ADC range command is not a fresh unaveraged side-A conversion")
 
-    for rate in rates:
+def check_adc_commands(c, setup):
+    for rate in BOUNDARY_RATES:
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         local("requested_rate_hz", rate)
         c.check(capture_start(probe), "ADC configuration setup failed")
         actual = int.from_bytes(probe.uc.mem_read(probe.sym["actual_rate_hz"], 4), "little")
-        average = next(average for limit, average in limits if actual <= limit)
+        average = next(average for limit, average in AVERAGE_LIMITS if actual <= limit)
         words = tuple(int.from_bytes(adc.page[at:at + 4], "little") for at in range(0x100, 0x118, 4))
-        check_commands(words, average, False)
+        check_command_words(c, words, average, False)
         # The pair, 27 + 32 N cycles of the ADC's PLL0 / 8 clock, fits the conversion timer's
         # period of two match intervals of PLL0, whatever rate the request rounded to.
         ticks = int.from_bytes(probe.uc.mem_read(CTIMER2_MR3, 4), "little") + 1
@@ -827,6 +837,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     c.note("ADC monitor command registers at averaging boundaries use the actual timer rate; segments hold"
            " about 1 ms of pairs")
 
+
+def check_range_setting(c, setup):
     # The range setting (0x90 mode 14). Automatic, the boot default, gives P0_29 to the comparator
     # and clocks the latch to the low range. High only holds U18's reset low from P0_29 as an
     # output, so no clock reaches the latch and CPU 0 never re-arms. The setting is the next new
@@ -891,6 +903,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
            " clear from P0_29 with no re-arm, P0_29 never floating or high on the way; mode 14 is the next new"
            " start's alone; it refuses the low range alone")
 
+
+def check_published_tables(c, setup):
     # A start hands CPU 0 what CPU 1 holds, whatever the struct held before: the tables, whether
     # they are good, the rate's scale, the board's full scale and the setting's re-arm limit.
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
@@ -915,6 +929,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     probe.uc.hook_del(hook)
     c.note("a start publishes CPU 1's tables and constants to CPU 0's integration")
 
+
+def check_rate_reports(c, setup):
     # A pair weighs its period over the clock, not one over a whole rate, and a reply
     # reports the rate to the nearest pair a second. Asked 7 the timer runs at 6.99999987; asked
     # 99,999 it runs at 100,000.
@@ -935,6 +951,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         probe.uc.hook_del(hook)
     c.note("a pair weighs its period over the clock; replies report the nearest whole rate")
 
+
+def check_timer_clocks(c, setup):
     # The pair timer, the stamping timer and the converter all run from PLL0: CTIMERCLKSEL2 and 4
     # select it (1), ADCCLKSEL too (1), and ADCCLKDIV's 3-bit DIV divides by 8, with its reserved
     # bits 28:3 clear (UM11126 Table 106). A pair's length in timer counts is exact only so
@@ -957,13 +975,15 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
             f" divider bits {converter[2]:#x}; want PLL0 for all three, the converter over 8")
     c.note("the pair timer, the stamping timer and the converter run from PLL0, the converter over 8")
 
+
+def check_calibration_pair(c, setup, symbols):
     if "target_sense_convert_pair_for_calibration" in symbols:
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         probe.energy.put("running", 0, 1)
         local("requested_rate_hz", 0)
         value = probe.call("target_sense_convert_pair_for_calibration", SCRATCH, SCRATCH + 4)
         c.check(value == 0 and probe.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC, "ADC calibration pair failed")
-        check_commands(adc.software_commands[-1], 7, True)
+        check_command_words(c, adc.software_commands[-1], 7, True)
         c.check(int.from_bytes(adc.page[0xA0:0xA4], "little") == 0x01000000,
                 "ADC calibration is not software trigger 0 starting at command 1")
         c.check(bytes(probe.uc.mem_read(SCRATCH, 2)) == b"\x45\x23" and
@@ -972,6 +992,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     c.note("ADC calibration pair at 128x averaging " +
            ("passed" if "target_sense_convert_pair_for_calibration" in symbols else "not run: entry inlined"))
 
+
+def check_sense_after_fault(c, setup, symbols):
     # Vendor 0x86 on a Pro whose capture failed earlier: the resume after the read refuses that
     # capture, which 0x90 reports as result 7, and the read still answers with its result.
     if "target_sense_convert" in symbols:
@@ -987,6 +1009,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     c.note("target sense after a capture fault " +
            ("passed" if "target_sense_convert" in symbols else "not run: entry inlined"))
 
+
+def check_start_calibration(c, setup, symbols):
     if c.check("current_calibrate" in symbols and "energy_monitor_calibrate" in symbols,
                "calibration entries missing"):
         # The ADC model answers every on-demand conversion with 0x2345, which CURR_RANGE_SET reads
@@ -1061,6 +1085,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
            " setting cannot be read; boot calibration waits for CPU 0's loop, reads the setting, and runs"
            " only with energy capture")
 
+
+def check_pause_drains_tail(c, setup):
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
     written(0)
     pause()
@@ -1080,6 +1106,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     total([32768, 16384])
     probe.uc.hook_del(hook)
 
+
+def check_latest_and_sense(c, setup):
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
     codes = [8192 * (i % 3 + 1) for i in range((SEGMENT - 1) // 9)]
     words = [0] * SEGMENT
@@ -1122,7 +1150,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     c.check((adc.software_commands[-1][1] >> 8) & 7 == 5, "on-demand sensing lost its ADCK35 sample time")
     c.check(probe.energy.get("running", 1) == 1, "sense did not resume capture")
     # The sense read borrowed command 1; the resume gives it back to the dual pair.
-    average = next(average for limit, average in limits if FIXTURE_RATE <= limit)
+    average = next(average for limit, average in AVERAGE_LIMITS if FIXTURE_RATE <= limit)
     restored = tuple(int.from_bytes(adc.page[at:at + 4], "little") for at in range(0x100, 0x110, 4))
     c.check(restored == (0xE0, (2 << 24) | (average << 12) | (3 << 8), 0x82, 0),
             f"after a sense read, the capture's commands are {[hex(w) for w in restored]}")
@@ -1139,6 +1167,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     total([])
     probe.uc.hook_del(hook)
 
+
+def check_drain_past_ring_end(c, setup):
     # The fixture's full-size segments, and the sizes a start picks at 100,000, 5,000 and 1,000 pairs/s.
     # After an odd number of segments through CPU 0, the drain runs past the ring's end.
     for (rate, size), counted in itertools.product(((FIXTURE_RATE, SEGMENT), (100000, 512), (5000, 32), (1000, 16)),
@@ -1195,6 +1225,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         total(codes, (1 << 32) // rate)
         probe.uc.hook_del(hook)
 
+
+def check_ring_overrun(c, setup):
     # Two completions CPU 0 never took leave more than the ring holds: an error, at every size.
     for rate in (FIXTURE_RATE, 1000, 10):
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
@@ -1208,6 +1240,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
                 f"{rate} pairs/s: a drain past the ring returned {value}, error {get('energy_dma_error', 1)}")
         probe.uc.hook_del(hook)
 
+
+def check_segment_size_bounds(c, setup):
     # CPU 0 stays inside the ring whatever CPU 1 left in the segment size.
     for words in (0, 3, 1000, 0x10000, 0xFFFFFFFF):
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
@@ -1218,6 +1252,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
                 f"segments of {words:#x} words: CPU 0 consumed {consumed} bytes of an 8192-byte ring")
         probe.uc.hook_del(hook)
 
+
+def check_counter_wrap(c, setup):
     for byte_wrap in (True, False):
         probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
         segment_bytes = 4 * SEGMENT
@@ -1241,6 +1277,9 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
                 get("energy_accumulator_pairs", 8) == 0xffffffff + pairs,
                 "energy byte/segment/sample counter wrap lost samples")
         probe.uc.hook_del(hook)
+
+
+def check_unanswered_start(c, setup):
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
     feed([result(1, 32768), result(1, 1), result(2, 0)])
     written(3)
@@ -1259,6 +1298,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     c.check(not any(offset == 0x20 for offset, _ in dma.writes) and probe.energy.read("capture_id", 24) == identity
             and probe.energy.get("running", 1) == 0, "an unanswered start enabled DMA or published its capture")
 
+
+def check_start_forgets_latest(c, setup):
     # A new start forgets the pair latest gave in the capture before, whose sequence was higher.
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
     feed([result(1, 32768), result(1, 1), result(2, 0)] * 2)
@@ -1273,6 +1314,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
             f"latest after a new start answered {after.hex()}, before it {before.hex()}")
     probe.uc.hook_del(hook)
 
+
+def check_rearm_by_segment(c, setup):
     # A segment that stays on the high range under the 350 mA setting's 1.5 mA asks for the low
     # range back; one sample over, or a segment that ends on the low range, does not. The cases run
     # in turn on one machine, so a segment over the limit must not hold back the next. 0.5 mA is
@@ -1298,6 +1341,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     c.note("a high-range segment under the low range's limit re-arms it; one over, a low-range end or no pair"
            " does not")
 
+
+def check_rearm_at_sizes(c, setup):
     # The same at sizes a start picks, with pairs running on across segment ends as in a capture: a
     # pair counts in the segment its range word lands in. One over the limit has its current at the
     # end of one segment and its range at the start of the next; a later one on the low range ends
@@ -1332,6 +1377,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         probe.uc.hook_del(hook)
     c.note("re-arm by segment at 16 and 64 words, pairs straddling segment ends")
 
+
+def check_rearm_backoff(c, setup):
     # The re-arm's backoff (src/energy_pairs.h), closed round the image: once it asks for the low
     # range back, the pairs after go low for a low phase, then high from a recharge pair over the
     # limit, through a burst over it in some cycles. A model of the rule takes the same pairs, and
@@ -1466,6 +1513,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
            " resets it, a burst over the limit at the verdict pair doubles nothing and one a pair shorter does,"
            " under the band re-arms at once")
 
+
+def check_switch_stand_in(c, setup):
     # A pair that switched up takes the next pair's current less the previous pair's share, the
     # weight; one that switched down takes the next pair's, or keeps its own where re-arms land
     # between pairs; either keeps its own if the next pair switched too, or at a pause; a start
@@ -1576,12 +1625,17 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
            " counts as the low range with no pair before it; a failed capture's waiting pair stays out of the"
            " next session")
 
+
+def check_stuck_adc(c, setup):
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
     adc.active_reads = -1
     value = probe.call("energy_monitor_pause")
     c.check(probe.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC and value == 0 and adc.resets == 0,
             "stuck ADC did not fail without discarding pending data")
     probe.uc.hook_del(hook)
+
+
+def check_segment_faults(c, setup):
     # "late": the second half's segment and the first's after it completed before CPU 0 took the first,
     # so both flags are up. "out of turn": CPU 0 takes the first half's flag when the second's is due.
     for fault in ("IRQ error", "pending error", "FIFO overflow", "late", "out of turn"):
@@ -1631,6 +1685,9 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         c.check(probe.command(bytes([0x90, 1]))[2] == 2 and probe.command(bytes([0x90, 3]))[2] == 2,
                 f"{fault}: successful start did not clear failure")
         probe.uc.hook_del(hook)
+
+
+def check_flags_taken(c, setup):
     # CPU 0's own checks of the flags it takes, at an even count and an odd one: both halves' (a
     # segment and the next completed before the interrupt ran), or the other half's alone. The
     # capture fails, the segment is not integrated, and the flags are cleared.
@@ -1651,6 +1708,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
                 f" {get('energy_accumulator_pairs', 8)} from {pairs}, flags {dma.get(0x58):#x} {dma.get(0x60):#x}")
         probe.uc.hook_del(hook)
 
+
+def check_latest_race(c, setup):
     # CPU 1's latest pair while CPU 0 is late: the second half completes just before CPU 1 reads the
     # ring's position, so the half it then decodes is being rewritten; CPU 0 takes and clears both
     # flags before CPU 1's last check, and has not stored its error yet. The reply is a failure.
@@ -1676,6 +1735,8 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
                                                f"ERRINT read {reads[0x40]} times")
     probe.uc.hook_del(hook)
 
+
+def check_integration_overlap(c, setup):
     # DMA0 completes the next segment halfway through CPU 0's integration of this one: DMA0 was filling
     # this half again, so the capture fails. Completed just after, it is the next segment's to take. A
     # code hook paces it: AGENTS.md's unicorn trap rules out a memory hook on the ring.
@@ -1709,9 +1770,39 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
         c.check(reply[2] == (7 if during else 0) and int.from_bytes(reply[11:19], "little") == (1 if during else 2) and
                 dma.get(0x60) == 0, f"{label}: mode 3 answered {reply.hex()}")
         probe.uc.hook_del(hook)
+
+
+def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_syscon):
+    """Energy capture's samples, one check per property, each on machines of its own from `setup`."""
+    setup = make_setup(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_syscon)
+    check_adc_commands(c, setup)
+    check_range_setting(c, setup)
+    check_published_tables(c, setup)
+    check_rate_reports(c, setup)
+    check_timer_clocks(c, setup)
+    check_calibration_pair(c, setup, symbols1)
+    check_sense_after_fault(c, setup, symbols1)
+    check_start_calibration(c, setup, symbols1)
+    check_pause_drains_tail(c, setup)
+    check_latest_and_sense(c, setup)
+    check_drain_past_ring_end(c, setup)
+    check_ring_overrun(c, setup)
+    check_segment_size_bounds(c, setup)
+    check_counter_wrap(c, setup)
+    check_unanswered_start(c, setup)
+    check_start_forgets_latest(c, setup)
+    check_rearm_by_segment(c, setup)
+    check_rearm_at_sizes(c, setup)
+    check_rearm_backoff(c, setup)
+    check_switch_stand_in(c, setup)
+    check_stuck_adc(c, setup)
+    check_segment_faults(c, setup)
+    check_flags_taken(c, setup)
+    check_latest_race(c, setup)
+    check_integration_overlap(c, setup)
     c.note("energy partial/full/pending segments, FIFO tail, split tuples, Q32 carry and session resume/reset;"
            " each half's own flag, and a segment taken late, out of turn or overtaken during its read fails")
-    check_stream(c, setup, result, offsets, local_symbols=symbols)
+    check_stream(c, setup, result, offsets, local_symbols=symbols1)
     check_identity(c, setup)
     from energy_lifecycle import check_sequences
     check_sequences(c, setup, result, FIXTURE_RATE)
@@ -2072,3 +2163,83 @@ def check_identity(c, setup):
     c.note("capture identities: initial/coherent/retained status; A replaced by B, stale/zero stop before pause;"
            " counter exhaustion leaves B running; repeated/fault cleanup; Aux-only modes refused on CMSIS-DAP;"
            " an Aux start's header carries its identity")
+
+
+def check_energy_descriptors(c: Checker, elf: str, slots: int) -> None:
+    sym = symbols_with_size(elf)
+    if not c.check("capture_ring_init" in sym, "energy ring initialization missing"):
+        return
+
+    probe = Machine(elf, Target([]), restart_at=set(), model=Model())
+    probe.sym["capture_ring_init"] = sym["capture_ring_init"][0]
+    offsets = shared_offsets(slots, "dma_table", "energy_integration", small_enums=short_enums(elf))
+    layout = shared_offsets(slots, *INTEGRATION_FIELDS, small_enums=short_enums(elf),
+                            struct_type="struct energy_integration")
+    probe.uc.mem_write(sym["dap_shared"][0] + offsets["energy_integration"], struct.pack("<I", INTEGRATION_AT))
+    entry = sym["dap_shared"][0] + offsets["dma_table"] + 21 * 16
+    ring, size = INTEGRATION_AT + layout["ring"], layout["size"] - layout["ring"]
+    descriptors, descriptor_bytes = INTEGRATION_AT + layout["descriptors"], layout["ring"] - layout["descriptors"]
+    c.check(size == 4096 and descriptor_bytes == 32, "energy ring/descriptor dimensions changed")
+    for words in (512, 64, 16):
+        for restart in range(2):
+            probe.uc.mem_write(descriptors, bytes([0xee]) * descriptor_bytes)
+            probe.uc.mem_write(entry, bytes([0xee]) * 16)
+            probe.call("capture_ring_init", words)
+            c.check(probe.uc.reg_read(UC_ARM_REG_PC) == RETURN_MAGIC, "energy ring init did not return")
+            published = struct.unpack("<I", probe.uc.mem_read(INTEGRATION_AT + layout["segment_words"], 4))[0]
+            c.check(published == words, f"{words}-word segments published as {published}")
+            at = entry
+            destinations = []
+            for i in range(5):
+                config, source, destination, link = struct.unpack("<4I", probe.uc.mem_read(at, 16))
+                destinations.append((destination + 4 - ring) // (words * 4) - 1)
+                c.check(source == struct.unpack("<I", probe.uc.mem_read(descriptors + 4, 4))[0],
+                        "energy descriptor changed ADC source")
+                c.check(destination == ring + (i % 2 + 1) * words * 4 - 4,
+                        f"{words}-word segments: energy destination/stride mismatch")
+                if i != 0:
+                    c.check((config >> 16) & 0x3ff == words - 1 and (config >> 8) & 3 == 2,
+                            f"{words}-word segments: energy descriptor count/word width mismatch")
+                    # The half it fills raises its own flag: SETINTA (bit 4) the first, SETINTB (bit 5) the second.
+                    c.check((config >> 4) & 3 == (1 if i % 2 == 0 else 2),
+                            f"{words}-word segments: step {i} fills half {i % 2} and raises flags {(config >> 4) & 3}")
+                c.check(link in (descriptors, descriptors + 16) and link % 16 == 0,
+                        f"energy descriptor link {link:#x} outside the ring or off 16 bytes")
+                at = link
+            c.check(destinations == [0, 1, 0, 1, 0], f"{words}-word energy startup/restart {restart}: {destinations}")
+    c.note("actual energy descriptor links alternate segments from the first transfer, including restart, at"
+           " 512-, 64- and 16-word segments, each half raising its own flag")
+
+
+def check_stream_storage(c: Checker, elf0: str, elf1: str) -> None:
+    sym0, sym1 = symbols_with_size(elf0), symbols(elf1)
+    at, size = sym0["energy_stream_slots"]
+    c.check((at, size) == (0x20040000, 8192), f"stream slots at {at:#x}, {size} bytes")
+    c.check(sections(elf0)[".stream_slots"][:2] == (8192, at), "stream slots are not in their reserved section")
+    c.check(sym1.get("energy_stream_slots") == at, "cores disagree on singleton stream storage")
+    c.check(sym1["__data_start__"] == 0x20014000, "CPU1 data does not follow its stack")
+    c.check(sym1["__bss_end__"] <= 0x2003E000, "CPU1 data overlaps staged commands")
+    c.note("16 stream message slots in SRAM4; CPU1 stack retains 16 KiB in SRAM1")
+
+
+def check_energy_control(c: Checker, elf0: str, elf1: str, slots: int) -> None:
+
+    fields = ("energy_control_request", "energy_control_ack", "energy_segments", "swo_segments",
+              "energy_dma_error", "energy_integration", "energy_available", "energy_accumulator_pj",
+              "energy_accumulator_pairs", "energy_accumulator_fraction_q32", "energy_dma_sequence",
+              "energy_range_retry_pending", "energy_range_retry_enabled")
+    offsets = [shared_offsets(slots, *fields, small_enums=short_enums(elf)) for elf in (elf0, elf1)]
+    # CPU 0 owns the struct and CPU 1 writes into it, so both compilers' layouts have to agree.
+    layouts = [shared_offsets(slots, *INTEGRATION_FIELDS, small_enums=short_enums(elf),
+                              struct_type="struct energy_integration") for elf in (elf0, elf1)]
+    if not c.check(layouts[0] == layouts[1], f"struct energy_integration differs: CPU 0 {layouts[0]}, CPU 1 {layouts[1]}"):
+        return
+    symbols0, symbols1 = symbols_with_size(elf0), symbols_with_size(elf1)
+    # DMA0 reads a reload descriptor only on 16 bytes, and writes the ring a word at a time.
+    at = symbols0["energy_integration"][0]
+    c.check((at + layouts[0]["descriptors"]) % 16 == 0 and (at + layouts[0]["ring"]) % 4 == 0,
+            f"energy descriptors at {at + layouts[0]['descriptors']:#x}, ring at {at + layouts[0]['ring']:#x}")
+    check_control(c, elf0, elf1, symbols0, symbols1, *offsets, layouts[0])
+    check_samples(c, elf0, elf1, symbols0, symbols1, offsets[1], layouts[0], model_syscon)
+    check_calibration(c, elf1, symbols1, offsets[1], model_syscon)
+    check_hold(c, elf1, symbols1, offsets[1], layouts[0])

@@ -12,7 +12,7 @@ MASK = 1 << 13
 
 
 def check_rng(c, elf, symbols, slots):
-    from image import shared_offsets, short_enums
+    from image_support import shared_offsets, short_enums
 
     fields = shared_offsets(slots, "energy_available", "energy_control_request", "energy_integration",
                             small_enums=short_enums(elf))

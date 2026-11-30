@@ -1085,7 +1085,31 @@ class Machine:
         before_clock = (self.level >> PIN_TCK) & 1
         before_wire = self._driven()
         before_tdi = (self.level >> PIN_TDI) & 1
+        if not self._gpio_store(offset, value):
+            return
+        after_clock = (self.level >> PIN_TCK) & 1
+        after_wire = self._driven()
+        after_tdi = (self.level >> PIN_TDI) & 1
+        if self.pin_events is not None and (after_clock != before_clock or after_wire != before_wire):
+            self.pin_events.append((self.cycle, after_clock, after_wire))
+        self._drive_target(before_clock, after_clock, before_wire, after_wire, after_tdi)
+        if not self.counting:
+            return
+        if self.record_stats:
+            self.counts.gpio_store += 1
+        # Level changes are recorded before the clock edge in the same store, so that fusing a
+        # data write into the falling edge produces the same stream as doing them separately.
+        if after_tdi != before_tdi and self.record_trace:
+            self.counts.trace.append(f"I{after_tdi}")
+        if after_wire != before_wire:
+            self._count_wire(before_clock, after_clock, after_wire)
+        if after_clock and not before_clock:
+            self._count_rise(after_wire, after_tdi)
+        elif before_clock and not after_clock:
+            self._count_fall()
 
+    def _gpio_store(self, offset: int, value: int) -> bool:
+        """Apply a store to the GPIO port's registers; False for a register the model leaves alone."""
         if offset == REG_SET:
             self.level |= value
         elif offset == REG_CLR:
@@ -1107,19 +1131,16 @@ class Machine:
             pin = offset - REG_B0
             self.level = (self.level & ~(1 << pin)) | ((1 if value & 1 else 0) << pin)
         else:
-            return
+            return False
+        return True
 
-        after_clock = (self.level >> PIN_TCK) & 1
-        after_wire = self._driven()
-        after_tdi = (self.level >> PIN_TDI) & 1
-        if self.pin_events is not None and (after_clock != before_clock or after_wire != before_wire):
-            self.pin_events.append((self.cycle, after_clock, after_wire))
-
+    def _drive_target(self, before_clock, after_clock, before_wire, after_wire, after_tdi):
+        """Tell the target model what the store did to the clock and the wire."""
         # The SWD target tracks the wire whether or not anything is being counted. Keying it on the
         # measurement meant a run that never called begin() got a target that never acknowledged,
         # and a transfer that had failed was then reported as one that had been cheap. The two TAP
-        # models stay behind the guard below: they decode OScan1 framing, which holds only once the
-        # harness has driven the activation, and the activation's own clocks are not frames.
+        # models stay behind the counting guard: they decode OScan1 framing, which holds only once
+        # the harness has driven the activation, and the activation's own clocks are not frames.
         if after_wire != before_wire and after_wire == "z" and self.resync_on_release:
             self.target.restart()
         if isinstance(self.target, TimedSwdTarget):
@@ -1142,95 +1163,94 @@ class Machine:
             elif before_clock and not after_clock:
                 self.target.fall(self.cycle)
 
-        if not self.counting:
-            return
-        if self.record_stats:
-            self.counts.gpio_store += 1
-
-        # Level changes are recorded before the clock edge in the same store, so that fusing a
-        # data write into the falling edge produces the same stream as doing them separately.
-        if after_tdi != before_tdi:
-            if self.record_trace:
-                self.counts.trace.append(f"I{after_tdi}")
-        if after_wire != before_wire:
-            if self.record_trace:
-                self.counts.trace.append(f"W{after_wire}")
-            if after_wire == "z":
-                self.counts.swdio_release += 1
-                # A frame releases the wire exactly once, for its TDO packet: after the fall that
-                # starts it (Verge's frames), or in the packet before it (1149.7 14.2.3), when the
-                # next fall starts it. That is a marker on the wire, so the framing stays in step
-                # with the probe whatever the optimiser does to the code that produces it.
-                if not after_clock and self._tdo_started:
-                    self._packet = 2
-                else:
-                    self._release_pending = True
-            # Letting go is no edge: the line's keeper holds its level.
-            if before_clock and after_clock and after_wire != "z":
-                self.counts.moves_while_high += 1
-                if self._shift5 and self._packet == 1:
-                    self._escape += 1
-                    self.counts.escape_edges += 1
-        if after_clock and not before_clock:
-            self._tdo_started = False
-            if self.record_stats:
-                self.counts.tck_rise += 1
-            self.counts.edge_cycles.append(self.cycle)
-            if self.explain:
-                span = self.cycle - self._window_start
-                if span > self.longest[0]:
-                    self.longest = (span, self._window)
-                self.windows.append((span, self._window))
-                self._window = []
-                self._window_start = self.cycle
-            if self.record_trace:
-                self.counts.trace.append(f"^{after_wire}{after_tdi}")
-            if self.tap is not None:
-                self.tap.clock((self.level >> PIN_SWDIO) & 1)
-            if self.cjtag_tap is not None:
-                # Packet 1 carries nTDI, packet 2 carries TMS, packet 3 is the target's: it drives
-                # the frame's TDO, the bit the TMS packet's clock shifted out, through the whole
-                # packet, so a sample after its rising edge reads the same bit as one before.
-                # OScan2 outside Shift sends TMS alone, and the target drives nothing.
-                shift = self.cjtag_tap.state in ("shdr", "shir")
-                single = (self.cjtag_oscan2 or self.cjtag_oscan6) and self._packet == 0 and not shift
-                pad = self._pad and self._packet == 1
-                if self._packet == 0:
-                    self._shift5 = (self.cjtag_oscan5 or self.cjtag_oscan6) and shift
-                    self._pad = self.cjtag_oscan6 and shift and not self._prev_shift
-                    self._prev_shift = shift
-                    self._escape = 0
-                if pad:
-                    self._pad = False  # OScan6's PAD packet carries nothing
-                elif single:
-                    self._frame_tdo = 1
-                    self.cjtag_tap.clock((self.level >> PIN_SWDIO) & 1)
-                    self._packet = 2
-                elif self._packet == 1:
-                    self._frame_tms = (self.level >> PIN_SWDIO) & 1
-                    self._frame_tdo = self.cjtag_tap.tdo()
-                    self.cjtag_tap.clock(self._frame_tms)
-                self._packet = (self._packet + 1) % 3
-        elif before_clock and not after_clock:
-            if self.tap is not None:
-                self._tdo_latch = self.tap.tdo()
-            # The TDO packet follows the TMS packet, OScan6's PAD, or OScan5's nTDI packet in Shift.
-            self._tdo_started = self.cjtag_tap is not None and (
-                self._packet == 2 or (self._shift5 and self._packet == 1 and not self._pad))
-            if self.cjtag_tap is not None and self._shift5 and self._packet == 1:
-                # The end of OScan5's nTDI packet in Shift, and so of its TMS: 1 only by an EOT
-                # escape. The TDO packet that follows drives what this clock shifted out.
-                self._shift5 = False
-                self._frame_tdo = self.cjtag_tap.tdo()
-                self.cjtag_tap.clock(1 if self._escape >= 2 else 0)
-            if self.cjtag_tap is not None and self._release_pending:
-                self._release_pending = False
+    def _count_wire(self, before_clock, after_clock, after_wire):
+        """Count a change of the wire: a release, or a move while the clock is high."""
+        if self.record_trace:
+            self.counts.trace.append(f"W{after_wire}")
+        if after_wire == "z":
+            self.counts.swdio_release += 1
+            # A frame releases the wire exactly once, for its TDO packet: after the fall that
+            # starts it (Verge's frames), or in the packet before it (1149.7 14.2.3), when the
+            # next fall starts it. That is a marker on the wire, so the framing stays in step
+            # with the probe whatever the optimiser does to the code that produces it.
+            if not after_clock and self._tdo_started:
                 self._packet = 2
-            if self.record_stats:
-                self.counts.tck_fall += 1
-            self.counts.fall_cycles.append(self.cycle)
-            if self.record_trace:
-                self.counts.trace.append("v")
+            else:
+                self._release_pending = True
+        # Letting go is no edge: the line's keeper holds its level.
+        if before_clock and after_clock and after_wire != "z":
+            self.counts.moves_while_high += 1
+            if self._shift5 and self._packet == 1:
+                self._escape += 1
+                self.counts.escape_edges += 1
+
+    def _count_rise(self, after_wire, after_tdi):
+        """Count a rising clock edge and clock it into the TAP models."""
+        self._tdo_started = False
+        if self.record_stats:
+            self.counts.tck_rise += 1
+        self.counts.edge_cycles.append(self.cycle)
+        if self.explain:
+            span = self.cycle - self._window_start
+            if span > self.longest[0]:
+                self.longest = (span, self._window)
+            self.windows.append((span, self._window))
+            self._window = []
+            self._window_start = self.cycle
+        if self.record_trace:
+            self.counts.trace.append(f"^{after_wire}{after_tdi}")
+        if self.tap is not None:
+            self.tap.clock((self.level >> PIN_SWDIO) & 1)
+        if self.cjtag_tap is not None:
+            self._cjtag_rise()
+
+    def _cjtag_rise(self):
+        """A rising edge in a cJTAG frame: the packet it ends, and what that packet carried."""
+        # Packet 1 carries nTDI, packet 2 carries TMS, packet 3 is the target's: it drives the
+        # frame's TDO, the bit the TMS packet's clock shifted out, through the whole packet, so a
+        # sample after its rising edge reads the same bit as one before. OScan2 outside Shift sends
+        # TMS alone, and the target drives nothing.
+        shift = self.cjtag_tap.state in ("shdr", "shir")
+        single = (self.cjtag_oscan2 or self.cjtag_oscan6) and self._packet == 0 and not shift
+        pad = self._pad and self._packet == 1
+        if self._packet == 0:
+            self._shift5 = (self.cjtag_oscan5 or self.cjtag_oscan6) and shift
+            self._pad = self.cjtag_oscan6 and shift and not self._prev_shift
+            self._prev_shift = shift
+            self._escape = 0
+        if pad:
+            self._pad = False  # OScan6's PAD packet carries nothing
+        elif single:
+            self._frame_tdo = 1
+            self.cjtag_tap.clock((self.level >> PIN_SWDIO) & 1)
+            self._packet = 2
+        elif self._packet == 1:
+            self._frame_tms = (self.level >> PIN_SWDIO) & 1
+            self._frame_tdo = self.cjtag_tap.tdo()
+            self.cjtag_tap.clock(self._frame_tms)
+        self._packet = (self._packet + 1) % 3
+
+    def _count_fall(self):
+        """Count a falling clock edge: the TDO it latches and the cJTAG packet it starts."""
+        if self.tap is not None:
+            self._tdo_latch = self.tap.tdo()
+        # The TDO packet follows the TMS packet, OScan6's PAD, or OScan5's nTDI packet in Shift.
+        self._tdo_started = self.cjtag_tap is not None and (
+            self._packet == 2 or (self._shift5 and self._packet == 1 and not self._pad))
+        if self.cjtag_tap is not None and self._shift5 and self._packet == 1:
+            # The end of OScan5's nTDI packet in Shift, and so of its TMS: 1 only by an EOT
+            # escape. The TDO packet that follows drives what this clock shifted out.
+            self._shift5 = False
+            self._frame_tdo = self.cjtag_tap.tdo()
+            self.cjtag_tap.clock(1 if self._escape >= 2 else 0)
+        if self.cjtag_tap is not None and self._release_pending:
+            self._release_pending = False
+            self._packet = 2
+        if self.record_stats:
+            self.counts.tck_fall += 1
+        self.counts.fall_cycles.append(self.cycle)
+        if self.record_trace:
+            self.counts.trace.append("v")
 
     # -- instruction accounting ---------------------------------------------
     def _classify(self, address: int, size: int) -> tuple[str, int]:

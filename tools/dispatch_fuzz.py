@@ -179,7 +179,7 @@ def main():
     parser.add_argument("--seed", type=int, action="append", help="repeat for independent reproducible campaigns")
     parser.add_argument("--steps", type=int, default=2000)
     args = parser.parse_args()
-    from image import Checker, symbols_with_size
+    from image_support import Checker, symbols_with_size
     checker = Checker()
     symbols = symbols_with_size(args.elf)
     for seed in args.seed or (23,):
