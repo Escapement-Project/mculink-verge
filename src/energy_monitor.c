@@ -1143,58 +1143,43 @@ energy_monitor_status_t energy_monitor_accumulated(uint64_t* energy_nj, uint64_t
     return (*pairs == 0U) ? ENERGY_MONITOR_NO_SAMPLE : ENERGY_MONITOR_OK;
 }
 
+/** Modes 0, 8 and 9: start a capture, and for 8 and 9 answer with its identity. */
+static uint32_t energy_start_command(uint8_t mode, const uint8_t* request, uint8_t* response) {
+    bool const streaming = mode == 9U;
+    bool const identified = (mode == 8U) || (mode == 9U);
+    uint32_t const rate = read_u32_le(request + 2);
+    // Mode 9 starts a stream with the capture, and only Verge Aux carries a stream. Its last
+    // byte is the DIO pins whose edges the stream reports.
+    if (streaming && !dap_vendor_on_aux) {
+        response[1] = DAP_ERROR;
+        return 2U;
+    }
+    energy_monitor_status_t const status =
+        streaming ? energy_monitor_start_stream(rate, request[6]) : energy_monitor_start(rate);
+    uint32_t const actual_rate = identified && (status != ENERGY_MONITOR_OK) ? 0U : energy_monitor_rate();
+    response[2] = (uint8_t)status;
+    put_u32_le(response + 3, actual_rate);
+    if (identified) {
+        energy_capture_id_t capture_id = {0};
+        if (status == ENERGY_MONITOR_OK) {
+            uint32_t unused = 0U;
+            (void)energy_monitor_identity(&capture_id, &unused);
+        }
+        memcpy(response + 7U, capture_id.bytes, ENERGY_IDENTITY_BYTES);
+    }
+    return identified ? 31U : 7U;
+}
+
 /** Vendor 0x90, energy capture's modes (docs/host-interface.md). */
 uint32_t energy_command(const uint8_t* request, uint8_t* response) {
     uint8_t const mode = request[1];
     response[1] = DAP_OK;
-    if ((mode == 0U) || (mode == 8U) || (mode == 9U)) {
-        bool const streaming = mode == 9U;
-        bool const identified = (mode == 8U) || (mode == 9U);
-        uint32_t const rate = read_u32_le(request + 2);
-        // Mode 9 starts a stream with the capture, and only Verge Aux carries a stream. Its last
-        // byte is the DIO pins whose edges the stream reports.
-        if (streaming && !dap_vendor_on_aux) {
-            response[1] = DAP_ERROR;
-            return 2U;
-        }
-        energy_monitor_status_t const status =
-            streaming ? energy_monitor_start_stream(rate, request[6]) : energy_monitor_start(rate);
-        uint32_t const actual_rate = identified && (status != ENERGY_MONITOR_OK) ? 0U : energy_monitor_rate();
-        response[2] = (uint8_t)status;
-        put_u32_le(response + 3, actual_rate);
-        if (identified) {
-            energy_capture_id_t capture_id = {0};
-            if (status == ENERGY_MONITOR_OK) {
-                uint32_t unused = 0U;
-                (void)energy_monitor_identity(&capture_id, &unused);
-            }
-            memcpy(response + 7U, capture_id.bytes, ENERGY_IDENTITY_BYTES);
-        }
-        return identified ? 31U : 7U;
-    }
-    if (mode == 11U) {
-        response[2] = (uint8_t)energy_monitor_stop_identified(request + 2U);
-        return 3U;
-    }
-    if (mode == 14U) {
-        response[2] = (uint8_t)energy_monitor_set_ranges(request[2]);
-        return 3U;
-    }
-    if (mode == 12U) {
-        energy_capture_id_t capture_id = {0};
-        uint32_t rate = 0U;
-        energy_monitor_status_t const status = energy_monitor_identity(&capture_id, &rate);
-        response[2] = (uint8_t)status;
-        response[3] = status == ENERGY_MONITOR_OK ? 1U : 0U;
-        put_u32_le(response + 4, rate);
-        memcpy(response + 8U, capture_id.bytes, ENERGY_IDENTITY_BYTES);
-        return 32U;
-    }
-    if ((mode == 10U) || (mode == 13U)) {
-        response[1] = DAP_ERROR;
-        return 2U;
-    }
-    if (mode == 1U) {
+    switch (mode) {
+    case 0U:
+    case 8U:
+    case 9U:
+        return energy_start_command(mode, request, response);
+    case 1U: {
         energy_monitor_sample_t sample = {0};
         energy_monitor_status_t const status = energy_monitor_latest(&sample);
         response[2] = (uint8_t)status;
@@ -1207,13 +1192,10 @@ uint32_t energy_command(const uint8_t* request, uint8_t* response) {
         response[20] = sample.calibrated ? 1U : 0U;
         return 21U;
     }
-    if (mode == 2U) {
-        energy_monitor_status_t const status =
-            dap_shared.energy_available ? energy_monitor_stop() : ENERGY_MONITOR_UNAVAILABLE;
-        response[2] = (uint8_t)status;
+    case 2U:
+        response[2] = (uint8_t)(dap_shared.energy_available ? energy_monitor_stop() : ENERGY_MONITOR_UNAVAILABLE);
         return 3U;
-    }
-    if (mode == 3U) {
+    case 3U: {
         uint64_t energy_nj = 0U;
         uint64_t pairs = 0U;
         energy_monitor_status_t const status = energy_monitor_accumulated(&energy_nj, &pairs);
@@ -1222,7 +1204,7 @@ uint32_t energy_command(const uint8_t* request, uint8_t* response) {
         put_u64_le(response + 11, pairs);
         return 19U;
     }
-    if (mode == 4U) {
+    case 4U: {
         energy_calibration_t table = {0};
         energy_monitor_status_t const status =
             request[2] > 1U ? ENERGY_MONITOR_BAD_ARGUMENT : energy_monitor_calibration(request[2] == 1U, &table);
@@ -1234,9 +1216,28 @@ uint32_t energy_command(const uint8_t* request, uint8_t* response) {
         }
         return 28U;
     }
-    // Mode 15 is Aux's alone, but its DIO mask is still part of the request in a batch.
-    response[1] = DAP_ERROR;
-    return 2U;
+    case 11U:
+        response[2] = (uint8_t)energy_monitor_stop_identified(request + 2U);
+        return 3U;
+    case 12U: {
+        energy_capture_id_t capture_id = {0};
+        uint32_t rate = 0U;
+        energy_monitor_status_t const status = energy_monitor_identity(&capture_id, &rate);
+        response[2] = (uint8_t)status;
+        response[3] = status == ENERGY_MONITOR_OK ? 1U : 0U;
+        put_u32_le(response + 4, rate);
+        memcpy(response + 8U, capture_id.bytes, ENERGY_IDENTITY_BYTES);
+        return 32U;
+    }
+    case 14U:
+        response[2] = (uint8_t)energy_monitor_set_ranges(request[2]);
+        return 3U;
+    default:
+        // Modes 10, 13 and 15 are Verge Aux's alone; mode 15's DIO mask is still part of the
+        // request in a batch.
+        response[1] = DAP_ERROR;
+        return 2U;
+    }
 }
 
 /** Vendor 0x94, a marker in Verge Aux's energy stream (docs/host-interface.md). */
