@@ -7,9 +7,24 @@ if(NOT DEFINED CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "")
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# The Nix shell's `clang` is nixpkgs' wrapper for host builds, which adds the host's C library and
+# hardening flags. VERGE_CROSS_CLANG names the unwrapped clang the firmware builds with.
+if(TOOLCHAIN STREQUAL "clang" AND NOT DEFINED CMAKE_C_COMPILER AND DEFINED ENV{VERGE_CROSS_CLANG})
+  set(CMAKE_C_COMPILER $ENV{VERGE_CROSS_CLANG})
+  get_filename_component(_cross_clang_dir $ENV{VERGE_CROSS_CLANG} DIRECTORY)
+  set(CMAKE_CXX_COMPILER ${_cross_clang_dir}/clang++)
+endif()
+
 # TinyUSB's board support carries the toolchain file, startup code, linker script and clock setup
 # for the MCU-Link, so the only board code here is the debug interface pin map.
 include(${CMAKE_CURRENT_SOURCE_DIR}/external/tinyusb/hw/bsp/family_support.cmake)
+
+# clang looks for the C library beside its own install, which holds only where a distribution puts
+# both in /usr. Give it the arm-none-eabi GCC's sysroot, as the link takes that GCC's libraries.
+if(TOOLCHAIN STREQUAL "clang" AND NOT CMAKE_SYSROOT)
+  execute_process(COMMAND arm-none-eabi-gcc -print-sysroot
+                  OUTPUT_VARIABLE CMAKE_SYSROOT OUTPUT_STRIP_TRAILING_WHITESPACE)
+endif()
 
 project(mculink_cjtag C CXX ASM)
 

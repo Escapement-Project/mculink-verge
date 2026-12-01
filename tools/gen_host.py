@@ -33,6 +33,8 @@ SRC = os.path.join(HERE, "..", "src")
 HARNESS = os.path.join(HERE, "gen_host")
 
 GEN_BASE = ["-DSWD_GEN_BASE=0x38100000U", "-DJTAG_GEN_BASE=0x38100000U"]
+# The clang for the Cortex-M33 build: in the Nix shell, the unwrapped one, as CMakeLists.txt takes it.
+CROSS_CLANG = os.environ.get("VERGE_CROSS_CLANG", "clang")
 # CPU 1's flags, from CMakeLists.txt, since the generators run on CPU 1.
 M33 = ["-mcpu=cortex-m33+nodsp+nofp", "-mthumb", "-mfloat-abi=soft", "-mno-unaligned-access", "-O3",
        "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections"]
@@ -64,10 +66,12 @@ def qemu(cc: str, work: str) -> str:
         link = ["arm-none-eabi-gcc", *M33, "-flto=auto", "-nostdlib", "-Wl,-T,qemu.ld", "-Wl,--gc-sections"]
         libs = ["-lgcc"]
     else:
-        compile_ = ["clang", "-std=gnu23", "--target=arm-none-eabi", *M33, *GEN_BASE, "-I."]
+        sysroot = run(["arm-none-eabi-gcc", "-print-sysroot"], work).strip()
+        target = ["--target=arm-none-eabi", *([f"--sysroot={sysroot}"] if sysroot else [])]
+        compile_ = [CROSS_CLANG, "-std=gnu23", *target, *M33, *GEN_BASE, "-I."]
         lto = ["-flto=thin"]
         libc = ["-ffreestanding", "-fno-builtin"]
-        link = ["clang", "--target=arm-none-eabi", *M33, "-flto=thin", "-nostdlib", "-fuse-ld=lld",
+        link = [CROSS_CLANG, *target, *M33, "-flto=thin", "-nostdlib", "-fuse-ld=lld",
                 "-Wl,-T,qemu.ld", "-Wl,--gc-sections", "-Wl,-e,reset"]
         libs = []
     objects = []
@@ -87,7 +91,7 @@ def main() -> int:
     ap.add_argument("--output", type=Path, help="save the agreed configuration hashes for a later comparison")
     ap.add_argument("--reference", type=Path, help="require the sweep to match a saved output exactly")
     args = ap.parse_args()
-    for tool in ("gcc", "clang", "arm-none-eabi-gcc", "qemu-system-arm"):
+    for tool in dict.fromkeys(("gcc", "clang", CROSS_CLANG, "arm-none-eabi-gcc", "qemu-system-arm")):
         if shutil.which(tool) is None:
             raise SystemExit(f"{tool} is not installed")
     with tempfile.TemporaryDirectory() as work:

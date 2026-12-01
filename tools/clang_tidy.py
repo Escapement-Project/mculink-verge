@@ -52,8 +52,11 @@ def main() -> int:
         print("compilation database does not use Clang", file=sys.stderr)
         return 2
 
+    # The clang-tidy installed with the database's compiler, where there is one.
+    beside = os.path.join(os.path.dirname(command[0]), "clang-tidy")
+    tidy = beside if os.path.isfile(beside) else "clang-tidy"
     clang_version = version(command[0], r"clang version\s+(\d+\.\d+\.\d+)")
-    tidy_version = version("clang-tidy", r"LLVM version\s+(\d+\.\d+\.\d+)")
+    tidy_version = version(tidy, r"LLVM version\s+(\d+\.\d+\.\d+)")
     if clang_version is None or tidy_version is None or clang_version != tidy_version:
         print(f"clang and clang-tidy versions differ: {clang_version}, {tidy_version}", file=sys.stderr)
         return 2
@@ -62,7 +65,7 @@ def main() -> int:
 
     def check_source(source: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["clang-tidy", "--quiet", "-p", build_dir, source],
+            [tidy, "--quiet", "-p", build_dir, source],
             cwd=ROOT,
             check=False,
             stdout=subprocess.PIPE,
