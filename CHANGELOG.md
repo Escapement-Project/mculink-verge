@@ -7,6 +7,12 @@ compatibility.
 
 ## [Unreleased]
 
+### Changed
+
+- Builds take their compilers from the repository's Nix flake. `nix develop` provides the
+  arm-none-eabi GCC and the clang that the checks' baselines come from, at the versions v0.2.1 was
+  built with: GCC 16.2.0, binutils 2.47, newlib 4.6.0.20260123 and clang 23.1.5.
+
 ## [0.2.1] - 2026-12-01
 
 ### Changed
