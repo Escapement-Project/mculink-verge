@@ -3,7 +3,8 @@
 The Escapement Project's [contribution guide](https://github.com/Escapement-Project/.github/blob/main/CONTRIBUTING.md)
 applies here: issues, pull requests, commit messages, vendor firmware and the use of LLMs. This
 file adds three rules particular to the firmware. Before a pull request, run the gate in the
-README's [Check](README.md#check) section.
+README's [Check](README.md#check) section, inside `nix develop`: its baselines come from the
+compilers the flake pins.
 
 ## Timing-critical code is assembly or generated
 

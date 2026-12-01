@@ -13,9 +13,22 @@ docs.
 
 ## Build
 
-You need git, CMake 3.20 or later, Ninja, uv, and the Arm GNU toolchain: arm-none-eabi-gcc with its
-binutils and newlib. The gate also needs the host's gcc and clang, with lld, clang-tidy and LLVM's
-tools, and qemu-system-arm. Making a release by hand needs minisign.
+The repository's Nix flake pins every tool the build and the gate use: the arm-none-eabi GCC,
+binutils and newlib, the host's GCC, clang with LLVM's tools, CMake, Ninja, QEMU, git, Python and
+uv. With Nix installed and flakes turned on, open a shell with all of them and run this file's
+commands in it:
+
+```
+nix develop
+```
+
+No binary cache holds the flake's arm-none-eabi toolchain, so the first `nix develop` builds it from
+source. The gate holds images to baselines these compilers made.
+
+The firmware also builds without Nix, but another compiler's images can miss those baselines. You
+then need git, CMake 3.24 or later, Ninja, uv, and arm-none-eabi-gcc with its binutils and newlib.
+The gate also needs the host's gcc and clang, with lld, clang-tidy and LLVM's tools, and
+qemu-system-arm. Making a release by hand needs minisign.
 
 Clone with `--recurse-submodules`: TinyUSB supplies the toolchain file, startup code, linker script
 and USB driver, and ARM's CMSIS-DAP supplies the protocol. Then fetch the NXP SDK files TinyUSB's
@@ -33,7 +46,9 @@ ninja -C build
 ```
 
 The build makes `build/mculink_cjtag.{elf,hex,bin}`. `-DLTO=OFF` and
-`-DCMAKE_BUILD_TYPE=MinSizeRel` are there for bisecting a miscompilation.
+`-DCMAKE_BUILD_TYPE=MinSizeRel` are there for bisecting a miscompilation. `-DTOOLCHAIN=clang`
+builds with clang instead: in the shell, the clang that `VERGE_CROSS_CLANG` names, and elsewhere
+the `clang` on your path.
 
 Build from a git checkout. The build string comes from `git describe`, and outside a checkout it is
 `unknown`.
@@ -168,6 +183,11 @@ the build fetched:
   none. Then it signs the image. It is the only job that sees the key.
 - `publish` attaches the three files to the tag's release, creating the release if there is none.
   It has no signing key.
+
+The image doesn't depend on where it is built. The check workflow builds it twice, from two source
+directories, and fails if the bytes differ. To check a release, rebuild its tag in `nix develop`
+with `uv run tools/release_image.py build mculink-verge-<tag>.s19` and compare the sha256 with the
+release's.
 
 To make the key pair:
 
