@@ -1,5 +1,6 @@
 # The arm-none-eabi toolchain the firmware builds with: binutils, GCC and newlib from upstream
-# sources, configured as Arch Linux's arm-none-eabi-binutils, -gcc and -newlib packages are.
+# sources, configured as Arch Linux's arm-none-eabi-binutils, -gcc and -newlib packages are, but
+# with only the two Cortex-M33 multilibs the firmware links (t-multilib-verge).
 #
 # nixpkgs' own cross GCC can't stand in: it is built without multilibs, nixpkgs refuses multilibs
 # for cross compilers, and its compiler wrapper turns a Thumb default into an option GCC rejects.
@@ -60,6 +61,8 @@ stdenv.mkDerivation {
       --enable-deterministic-archives
     make -j$jobs && make install
     cd $src
+
+    cat ${./t-multilib-verge} >> gcc-${gccVersion}/gcc/config/arm/t-multilib
 
     # A first GCC, C only and without a C library, to build newlib with.
     mkdir build-gcc1 && cd build-gcc1
@@ -139,7 +142,7 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "arm-none-eabi binutils ${binutilsVersion}, GCC ${gccVersion} and newlib ${newlibVersion}, configured as Arch Linux's";
+    description = "arm-none-eabi binutils ${binutilsVersion}, GCC ${gccVersion} and newlib ${newlibVersion}, configured as Arch Linux's for the two Cortex-M33 multilibs Verge links";
     platforms = lib.platforms.linux;
   };
 }

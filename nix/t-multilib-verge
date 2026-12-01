@@ -1,0 +1,6 @@
+# Appended to GCC's gcc/config/arm/t-multilib by arm-none-eabi.nix. rmprofile's tables stay whole,
+# so the driver maps the firmware's flags to the same directories as Arch's build does; only these
+# two are built: CPU 0's (GCC) and CPU 1's, which clang's link and the QEMU check also use. Flags
+# that map to any other leave the driver on the default ARMv4T library.
+MULTILIB_REQUIRED := $(filter mthumb/march=armv8-m.main/mfloat-abi=soft mthumb/march=armv8-m.main+fp/mfloat-abi=hard,$(MULTILIB_REQUIRED))
+MULTILIB_REUSE := $(filter mthumb/march.armv8-m\.main/mfloat-abi.soft=% mthumb/march.armv8-m\.main+fp/mfloat-abi.hard=%,$(MULTILIB_REUSE))
