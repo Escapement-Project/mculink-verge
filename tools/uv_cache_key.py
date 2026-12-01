@@ -19,6 +19,9 @@ def inputs():
             raise ValueError(f"unterminated uv script metadata in {path}")
         yield path.relative_to(ROOT).as_posix(), "".join(lines[start:end + 1])
 
+    for path in sorted((ROOT / "tools").rglob("*.py.lock")):
+        yield path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8")
+
     for name in ("pyproject.toml", "uv.toml", "uv.lock"):
         path = ROOT / name
         if path.is_file():
