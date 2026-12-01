@@ -1,6 +1,8 @@
 # The arm-none-eabi toolchain the firmware builds with: binutils, GCC and newlib from upstream
 # sources, configured as Arch Linux's arm-none-eabi-binutils, -gcc and -newlib packages are, but
-# with only the two Cortex-M33 multilibs the firmware links (t-multilib-verge).
+# with only the two Cortex-M33 multilibs the firmware links (t-multilib-verge), and without libcc1.
+# That is GDB's plugin for compiling expressions; nothing here uses it, and it would bring the host
+# compiler into the closure.
 #
 # nixpkgs' own cross GCC can't stand in: it is built without multilibs, nixpkgs refuses multilibs
 # for cross compilers, and its compiler wrapper turns a Thumb default into an option GCC rejects.
@@ -112,7 +114,7 @@ stdenv.mkDerivation {
       --disable-libstdcxx-pch --disable-nls --disable-shared --disable-threads --disable-tls \
       --with-gnu-as --with-gnu-ld --with-system-zlib --with-newlib \
       --with-headers=$out/${target}/include --with-gmp --with-mpfr --with-mpc --with-isl \
-      --enable-gnu-indirect-function --with-as=$out/bin/${target}-as \
+      --enable-gnu-indirect-function --disable-libcc1 --with-as=$out/bin/${target}-as \
       --with-ld=$out/bin/${target}-ld --with-multilib-list=rmprofile
     make -j$jobs INHIBIT_LIBC_CFLAGS='-DUSE_TM_CLONE_REGISTRY=0'
     cd $src
