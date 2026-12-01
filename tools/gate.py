@@ -124,7 +124,9 @@ def build_image(
     flag = "ON" if codegen else "OFF"
     check_jobs = cycles_jobs if codegen else min(2, cycles_jobs)
     started = time.monotonic()
-    configure = ["cmake", "-B", directory, "-G", "Ninja", "-DBOARD=mcu_link",
+    # Fresh: a reconfigure keeps the compilers the directory was first configured with, so a run
+    # in another environment (the Nix shell or not) would check the other's compilers.
+    configure = ["cmake", "--fresh", "-B", directory, "-G", "Ninja", "-DBOARD=mcu_link",
                  f"-DTOOLCHAIN={toolchain}", f"-DGENERATED_WIRE={flag}",
                  f"-DCYCLES_CHECK_JOBS={check_jobs}", *(variant[1] if variant else ())]
     if toolchain == "clang" and not codegen:
