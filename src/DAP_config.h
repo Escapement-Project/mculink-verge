@@ -367,10 +367,11 @@ of the same I/O port. The following SWDIO I/O Pin functions are provided:
 
 // Configure DAP I/O pins ------------------------------
 
-/** Setup JTAG I/O pins: TCK, TMS, TDI, TDO, nTRST, and nRESET.
+/** Setup JTAG I/O pins: TCK, TMS, TDI and TDO.
 Configures the DAP Hardware I/O pins for JTAG mode:
- - TCK, TMS, TDI, nTRST, nRESET to output mode and set to high level.
+ - TCK, TMS, TDI to output mode and set to high level.
  - TDO to input mode.
+ - nRESET stays as the host left it: let go, unless \ref PIN_nRESET_OUT holds it low.
 */
 __STATIC_INLINE void PORT_JTAG_SETUP (void) {
 
@@ -387,19 +388,15 @@ __STATIC_INLINE void PORT_JTAG_SETUP (void) {
   DBGIF_TMS_SWDIO_GPIO->DIRSET[DBGIF_TMS_SWDIO_PORT]        = (1U << DBGIF_TMS_SWDIO_PIN);
   DBGIF_TMS_SWDIO_TXEN_GPIO->SET[DBGIF_TMS_SWDIO_TXEN_PORT] = (1U << DBGIF_TMS_SWDIO_TXEN_PIN);
 
-  // nRESET
-  DBGIF_RESET_GPIO->SET[DBGIF_RESET_PORT]           = (1U << DBGIF_RESET_PIN);
-  DBGIF_RESET_GPIO->DIRSET[DBGIF_RESET_PORT]        = (1U << DBGIF_RESET_PIN);
-  DBGIF_RESET_TXEN_GPIO->SET[DBGIF_RESET_TXEN_PORT] = (1U << DBGIF_RESET_TXEN_PIN);
-
   // TDO
   DBGIF_TDO_SWO_GPIO->DIRCLR[PIN_SWO_TDO_PORT] = (1U << PIN_SWO_TDO_PIN);
 }
 
-/** Setup SWD I/O pins: SWCLK, SWDIO, and nRESET.
+/** Setup SWD I/O pins: SWCLK and SWDIO.
 Configures the DAP Hardware I/O pins for Serial Wire Debug (SWD) mode:
- - SWCLK, SWDIO, nRESET to output mode and set to default high level.
+ - SWCLK, SWDIO to output mode and set to default high level.
  - TDI, nTRST to HighZ mode (pins are unused in SWD mode).
+ - nRESET stays as the host left it: let go, unless \ref PIN_nRESET_OUT holds it low.
 */
 __STATIC_INLINE void PORT_SWD_SETUP (void) {
 
@@ -412,11 +409,6 @@ __STATIC_INLINE void PORT_SWD_SETUP (void) {
   DBGIF_TMS_SWDIO_GPIO->DIRSET[DBGIF_TMS_SWDIO_PORT]        = (1U << DBGIF_TMS_SWDIO_PIN);
   DBGIF_TMS_SWDIO_TXEN_GPIO->SET[DBGIF_TMS_SWDIO_TXEN_PORT] = (1U << DBGIF_TMS_SWDIO_TXEN_PIN);
 
-  // nRESET
-  DBGIF_RESET_GPIO->SET[DBGIF_RESET_PORT]           = (1U << DBGIF_RESET_PIN);
-  DBGIF_RESET_GPIO->DIRSET[DBGIF_RESET_PORT]        = (1U << DBGIF_RESET_PIN);
-  DBGIF_RESET_TXEN_GPIO->SET[DBGIF_RESET_TXEN_PORT] = (1U << DBGIF_RESET_TXEN_PIN);
- 
   // TDI
   DBGIF_TDI_GPIO->DIRCLR[DBGIF_TDI_PORT] = (1U << DBGIF_TDI_PIN);
 }
@@ -437,7 +429,8 @@ __STATIC_INLINE void PORT_CJTAG_TO_JTAG (void) {
 
 /** DAP_Connect port 2 straight into an OScan format selected while disconnected. TCKC goes low
 before TMSC is driven high, so the target sees no TMSC edge while TCKC is high, which it would count
-as an escape edge. TDI and TDO are left undriven: cJTAG does not use them. */
+as an escape edge. TDI and TDO are left undriven: cJTAG does not use them. nRESET stays as the host
+left it. */
 __STATIC_INLINE void PORT_CJTAG_CONNECT (void) {
 
   // TCKC, low
@@ -448,11 +441,6 @@ __STATIC_INLINE void PORT_CJTAG_CONNECT (void) {
   DBGIF_TMS_SWDIO_GPIO->SET[DBGIF_TMS_SWDIO_PORT]           = (1U << DBGIF_TMS_SWDIO_PIN);
   DBGIF_TMS_SWDIO_GPIO->DIRSET[DBGIF_TMS_SWDIO_PORT]        = (1U << DBGIF_TMS_SWDIO_PIN);
   DBGIF_TMS_SWDIO_TXEN_GPIO->SET[DBGIF_TMS_SWDIO_TXEN_PORT] = (1U << DBGIF_TMS_SWDIO_TXEN_PIN);
-
-  // nRESET
-  DBGIF_RESET_GPIO->SET[DBGIF_RESET_PORT]           = (1U << DBGIF_RESET_PIN);
-  DBGIF_RESET_GPIO->DIRSET[DBGIF_RESET_PORT]        = (1U << DBGIF_RESET_PIN);
-  DBGIF_RESET_TXEN_GPIO->SET[DBGIF_RESET_TXEN_PORT] = (1U << DBGIF_RESET_TXEN_PIN);
 
   // TDI and TDO
   DBGIF_TDI_GPIO->DIRCLR[DBGIF_TDI_PORT] = (1U << DBGIF_TDI_PIN);
@@ -639,10 +627,13 @@ __STATIC_FORCEINLINE uint32_t PIN_nRESET_IN  (void) {
 \param bit target device hardware reset pin status:
            - 0: issue a device hardware reset.
            - 1: release device hardware reset.
+
+The probe only ever drives nRESET low; released, the target's pull-up holds it high. The order of
+the stores keeps it so: the buffer turns away from the target before the pin lets go, and the pin
+is low before the buffer turns toward the target.
 */
 __STATIC_FORCEINLINE void     PIN_nRESET_OUT (uint32_t bit) {
   if (bit) {
-    DBGIF_RESET_GPIO->SET[DBGIF_RESET_PORT]           = (1U << DBGIF_RESET_PIN);
     DBGIF_RESET_TXEN_GPIO->CLR[DBGIF_RESET_TXEN_PORT] = (1U << DBGIF_RESET_TXEN_PIN);
     DBGIF_RESET_GPIO->DIRCLR[DBGIF_RESET_PORT]        = (1U << DBGIF_RESET_PIN);
   } else {

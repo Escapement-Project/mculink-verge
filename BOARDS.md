@@ -62,6 +62,11 @@ is exactly what OScan1 needs, so the whole project depends on this pin.
 `board_debug_pins_init` brings both TXEN pins up low before the pins they gate, so connecting the
 probe to a running board disturbs nothing until the host asks for a port.
 
+nRESET is open-drain through `RESET_TXEN`. The probe turns the buffer toward the target only to
+pull the line low, and the target's pull-up holds it high otherwise. A connect leaves it as the host
+set it, and a disconnect lets it go. Driving it high would fight anything else that holds the
+target in reset: a button, a supervisor, a watchdog's reset output.
+
 Both boards also have the 16 MHz crystal (DAPLink `hic_init.c`) and the high-speed USB port.
 
 Strap pins, all inputs needing a pull-up (DAPLink `IO_Config.h`):

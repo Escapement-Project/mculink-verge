@@ -54,7 +54,7 @@ from layout_checks import (  # noqa: E402
     check_stacks,
 )
 from led_checks import check_led, check_led_inputs, check_pro_leds  # noqa: E402
-from pin_checks import check_dio, check_target_power  # noqa: E402
+from pin_checks import check_dio, check_nreset, check_target_power  # noqa: E402
 from uart_checks import check_clocks, check_swo_baudrate  # noqa: E402
 from usb_checks import check_hid_padding, check_usb_transport  # noqa: E402
 from vcom_checks import check_console_recovery  # noqa: E402
@@ -196,6 +196,7 @@ def main() -> int:
     check_board(c, args.core1, slots)
     check_dio(c, args.core1, slots)
     check_target_power(c, args.core1, slots)
+    check_nreset(c, args.core1)
     check_straps(c, args.elf, args.core1, slots)
     check_unconnected_block(c, args.core1)
     check_generation_refusals(c, args.core1)

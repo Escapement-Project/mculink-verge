@@ -336,4 +336,69 @@ def check_target_power(c: Checker, elf: str, request_slots: int) -> None:
     c.note("target supply: Pro-only P0_8 control starts disabled; unsupported boards leave it untouched")
 
 
+# nRESET and the direction pin of its buffer, on the debug port (src/board_pins.h).
+RESET_PIN = 19
+RESET_TXEN_PIN = 13
+CAP_FRAMING = 0x02  # vendor 0x82's flag byte: an OScan format is framing
+
+
+def check_nreset(c: Checker, elf: str) -> None:
+    """nRESET is open-drain: the probe pulls it low or lets it go, and no store along the way drives
+    it high or passes an input's level through the buffer. Every kind of connect leaves it as the
+    host set it, and a disconnect lets it go."""
+    probe = Machine(elf, Target([0] * 64), restart_at=set(), model=Model())
+    probe.call("board_debug_pins_init")
+
+    def line() -> str:
+        if not (probe.dir >> RESET_TXEN_PIN) & 1 or not (probe.level >> RESET_TXEN_PIN) & 1:
+            return "let go"
+        if not (probe.dir >> RESET_PIN) & 1:
+            return "an input passed through"
+        return "high" if (probe.level >> RESET_PIN) & 1 else "low"
+
+    step = ["board_debug_pins_init"]
+    driven: list[str] = []
+    apply = probe._gpio_store
+
+    def store(offset: int, value: int) -> bool:
+        applied = apply(offset, value)
+        if line() in ("high", "an input passed through"):
+            driven.append(f"{line()} in {step[0]}, after a store to {offset:#x}")
+        return applied
+
+    probe._gpio_store = store
+    c.check(line() == "let go", f"nRESET {line()} after board_debug_pins_init, wanted let go")
+
+    def pins(level: int) -> bytes:
+        return bytes([0x10, level, 0x80, 0, 0, 0, 0])  # DAP_SWJ_Pins: nRESET alone, no wait
+
+    framing = None
+    steps = (
+        ("DAP_Connect(1)", bytes([0x02, 1]), bytes([0x02, 1]), "let go"),
+        ("DAP_SWJ_Pins nRESET low", pins(0x00), None, "low"),
+        ("DAP_Connect(1) with nRESET held", bytes([0x02, 1]), bytes([0x02, 1]), "low"),
+        ("DAP_Connect(2) with nRESET held", bytes([0x02, 2]), bytes([0x02, 2]), "low"),
+        ("DAP_SWJ_Pins nRESET high", pins(0x80), None, "let go"),
+        ("DAP_Connect(2)", bytes([0x02, 2]), bytes([0x02, 2]), "let go"),
+        ("DAP_Disconnect", bytes([0x03]), bytes([0x03, 0]), "let go"),
+        ("vendor 0x95 OScan1, disconnected", bytes([0x95, 1]), bytes([0x95, 0]), "let go"),
+        ("DAP_SWJ_Pins nRESET low, disconnected", pins(0x00), None, "low"),
+        ("DAP_Connect(2) into OScan1 with nRESET held", bytes([0x02, 2]), bytes([0x02, 2]), "low"),
+        ("DAP_Disconnect with nRESET held", bytes([0x03]), bytes([0x03, 0]), "let go"),
+    )
+    for name, request, want_reply, want in steps:
+        step[0] = name
+        reply = probe.command(request)
+        if want_reply is not None:
+            c.check(reply == want_reply, f"{name} answered {reply.hex()}, wanted {want_reply.hex()}")
+        c.check(line() == want, f"nRESET {line()} after {name}, wanted {want}")
+        if name.startswith("DAP_Connect(2) into OScan1"):
+            step[0] = "vendor 0x82"
+            framing = bool(probe.command(bytes([0x82]))[7] & CAP_FRAMING)
+    c.check(framing is True, "DAP_Connect(2) after Format 1 did not start OScan1 framing, so the cJTAG connect "
+            "was not the one checked")
+    c.check(not driven, "the probe drove nRESET: " + "; ".join(driven))
+    c.note(f"nRESET: open-drain through {len(steps)} commands, every connect leaving it as the host set it")
+
+
 AHBCLKCTRL2, AHBCLKCTRL2_TIMER4, CTIMER4_TC = 0x40000208, 1 << 22, 0x4002A008
