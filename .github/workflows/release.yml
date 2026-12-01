@@ -7,14 +7,14 @@
 #                                    and the tag
 #
 # LICENSE and THIRD-PARTY-NOTICES.md go with them, and newlib's COPYING.NEWLIB and COPYING.LIBGLOSS
-# from the build's own package: the image carries TinyUSB's MIT code, NXP's BSD-3-Clause drivers
+# from the build's own toolchain: the image carries TinyUSB's MIT code, NXP's BSD-3-Clause drivers
 # and newlib-nano, whose licences ask for their notices to travel with a binary.
 #
 # The secret key never shares a machine with code the build fetched and ran. `build` has no
 # secret, and hands the image and its checksum on as an artifact. `sign` runs only minisign, in
 # the `release` environment, which holds the key and waits for a required reviewer. `publish`
-# attaches the three files, without the key. No build cache, so nothing another workflow wrote can
-# reach a release.
+# attaches the three files, without the key. No build cache: `build` builds the toolchain from
+# source rather than restoring check.yml's, so nothing another workflow wrote can reach a release.
 #
 # The `release` environment needs a required reviewer, which `sign` checks first, and the secret
 # MINISIGN_SECRET_KEY: the whole secret key file from `minisign -G -W`, which has no password. Its
@@ -34,28 +34,29 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # Arch's arm-none-eabi-gcc is the compiler the bench builds with, and `ninja check` holds the
-    # image to baselines it made. The container and Arch's archive are both pinned to a day, so
-    # the compiler changes only in a commit that moves both.
-    container: archlinux@sha256:ece6c971fec3c532fd508bce299a446deaf469feecbfe7c353e995bc1a5e7bba # latest, 2026-11-02
+    # The flake's arm-none-eabi toolchain is the compiler the bench builds with, and `ninja check`
+    # holds the image to baselines it made. flake.lock and nix/arm-none-eabi.nix pin it, so it
+    # changes only in a commit that moves one of them.
+    defaults:
+      run:
+        shell: nix develop --command bash --noprofile --norc -eo pipefail {0}
     steps:
-      - name: Install the toolchain as Arch had it on 2026-11-02
-        run: |
-          # pacman expands $repo and $arch.
-          # shellcheck disable=SC2016
-          echo 'Server =https://archive.archlinux.org/repos/2026/11/02/$repo/os/$arch' > /etc/pacman.d/mirrorlist
-          pacman -Syuu --noconfirm --needed \
-            git python cmake ninja uv \
-            arm-none-eabi-gcc arm-none-eabi-newlib arm-none-eabi-binutils
-
       - uses: actions/checkout@v7
         with:
           submodules: false
           # This workflow runs on a version tag; that tag is enough for `git describe`.
           fetch-depth: 1
 
-      - name: Let git work in a checkout another user owns
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          path=$(nix build --no-link --print-out-paths .#arm-none-eabi)
+          echo "path=$path" >> "$GITHUB_OUTPUT"
 
       - name: Fetch pinned submodules with shallow history
         run: git -c protocol.version=2 submodule update --init --recursive --depth 1 --jobs 2
@@ -72,6 +73,8 @@ jobs:
         run: ninja -C build check
 
       - name: Name and checksum
+        env:
+          TOOLCHAIN: ${{ steps.toolchain.outputs.path }}
         run: |
           set -eu
           name="mculink-verge-${GITHUB_REF_NAME}.s19"
@@ -79,8 +82,8 @@ jobs:
           arm-none-eabi-objcopy -O srec build/mculink_cjtag.elf "out/$name"
           (cd out && sha256sum "$name" > "$name.sha256")
           cp LICENSE THIRD-PARTY-NOTICES.md out/
-          cp /usr/share/licenses/arm-none-eabi-newlib/COPYING.NEWLIB \
-            /usr/share/licenses/arm-none-eabi-newlib/COPYING.LIBGLOSS out/
+          cp "$TOOLCHAIN/share/licenses/arm-none-eabi-newlib/COPYING.NEWLIB" \
+            "$TOOLCHAIN/share/licenses/arm-none-eabi-newlib/COPYING.LIBGLOSS" out/
 
       - uses: actions/upload-artifact@v7
         with:

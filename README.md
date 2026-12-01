@@ -161,9 +161,9 @@ Build and signing run in separate jobs, so the secret key never sits on a machin
 the build fetched:
 
 - `build` makes the image and its checksum, and runs `ninja -C build check` on it. It has no
-  secret. It runs in an Arch Linux container with the compiler used for the gate's baselines.
-  The container is pinned by digest, and its packages come from a dated Arch archive. The
-  compiler changes only when a commit moves both.
+  secret. It builds the flake's toolchain from source, the compiler the gate's baselines were
+  made with, and restores nothing from a cache. `flake.lock` and `nix/arm-none-eabi.nix` pin the
+  compiler, so it changes only in a commit that moves one of them.
 - `sign` first checks that the `release` environment has a required reviewer, and stops if it has
   none. Then it signs the image. It is the only job that sees the key.
 - `publish` attaches the three files to the tag's release, creating the release if there is none.

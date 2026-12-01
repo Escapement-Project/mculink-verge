@@ -138,6 +138,9 @@ stdenv.mkDerivation {
         fi
       done
     rm -rf $out/share/info $out/share/man/man7
+    # Where Arch puts them. release.yml ships them with the image, which links newlib-nano.
+    install -Dm644 -t $out/share/licenses/${target}-newlib \
+      newlib-${newlibVersion}/COPYING.NEWLIB newlib-${newlibVersion}/COPYING.LIBGLOSS
     runHook postInstall
   '';
 

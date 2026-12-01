@@ -1,7 +1,10 @@
 # The gate on every push and pull request: host checks and GCC/Clang images in both code-generation
-# configurations, held to their baselines in the emulator.
-# AGENTS.md has what it covers. The caches are skipped under act: its job containers have no Node,
-# which GitHub's runners mount.
+# configurations, held to their baselines in the emulator. AGENTS.md has what it covers.
+#
+# Every check runs in the flake's dev shell. No binary cache holds the flake's arm-none-eabi
+# toolchain, so `toolchain` builds it once for each change to it and keeps it in GitHub's cache,
+# named by its store path. The checks restore it from there and take the rest of the shell from
+# cache.nixos.org.
 
 name: check
 
@@ -17,28 +20,71 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  host:
+  toolchain:
     runs-on: ubuntu-latest
-    container: archlinux@sha256:ece6c971fec3c532fd508bce299a446deaf469feecbfe7c353e995bc1a5e7bba # latest, 2026-11-02
-    env:
-      UV_CACHE_DIR: ${{ github.workspace }}/.cache/uv
+    outputs:
+      key: ${{ steps.key.outputs.key }}
     steps:
-      - name: Install the host-check toolchain
-        run: |
-          # pacman expands $repo and $arch.
-          # shellcheck disable=SC2016
-          echo 'Server =https://archive.archlinux.org/repos/2026/11/02/$repo/os/$arch' > /etc/pacman.d/mirrorlist
-          pacman -Syuu --noconfirm --needed \
-            git python cmake ninja uv gcc clang lld llvm qemu-system-arm \
-            arm-none-eabi-gcc arm-none-eabi-newlib arm-none-eabi-binutils
-
       - uses: actions/checkout@v7
         with:
           submodules: false
           fetch-depth: 1
 
-      - name: Let git work in a checkout another user owns
-        run: git config --global --add safe.directory '*'
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The store path changes with whatever changes the toolchain's build, and with nothing else.
+      - name: Name the toolchain's cache entry by its store path
+        id: key
+        run: |
+          toolchain=$(nix eval --raw .#arm-none-eabi.outPath)
+          echo "key=nix-${toolchain#/nix/store/}" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the toolchain in the cache
+        id: cache
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+          # On a miss, the entry saved after the build holds only what the out-link below keeps
+          # alive: the toolchain's closure, and Nix's own.
+          gc-max-store-size: 0
+
+      - name: Build the toolchain
+        if: steps.cache.outputs.hit-primary-key != 'true'
+        run: nix build --out-link toolchain .#arm-none-eabi
+
+  host:
+    needs: toolchain
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: nix develop --command bash --noprofile --norc -eo pipefail {0}
+    env:
+      UV_CACHE_DIR: ${{ github.workspace }}/.cache/uv
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 1
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore the toolchain
+        id: restore
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: ${{ needs.toolchain.outputs.key }}
+          save: false
+
+      # The dev shell would build it, which is right but takes most of an hour.
+      - name: Warn when the toolchain was not restored
+        if: steps.restore.outputs.restored-key != needs.toolchain.outputs.key
+        shell: bash
+        run: echo "::warning::The toolchain was not restored from the cache, so this job builds it."
 
       # tools/jtag_transfer_test.py compares its extract with ARM's DAP.c and builds against
       # CMSIS-DAP's headers.
@@ -49,42 +95,31 @@ jobs:
         id: uv-key
         run: echo "hash=$(python tools/uv_cache_key.py)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache uv packages and interpreters
+      - name: Cache uv packages
         uses: actions/cache@v6
-        if: ${{ !env.ACT }}
         with:
           path: .cache/uv
-          key: ${{ runner.os }}-uv-arch-2026-11-02-${{ steps.uv-key.outputs.hash }}
+          key: ${{ runner.os }}-uv-${{ hashFiles('flake.lock') }}-${{ steps.uv-key.outputs.hash }}
           restore-keys: |
-            ${{ runner.os }}-uv-arch-2026-11-02-
-            ${{ runner.os }}-uv-arch-2026-11-02
+            ${{ runner.os }}-uv-${{ hashFiles('flake.lock') }}-
+            ${{ runner.os }}-uv-
 
       - name: Host checks
         run: uv run tools/gate.py --part host
 
   checks:
+    needs: toolchain
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         toolchain: [gcc, clang]
-    # Keep the check and release workflows on the same compilers and dependency revisions.
-    container: archlinux@sha256:ece6c971fec3c532fd508bce299a446deaf469feecbfe7c353e995bc1a5e7bba # latest, 2026-11-02
+    defaults:
+      run:
+        shell: nix develop --command bash --noprofile --norc -eo pipefail {0}
     env:
       UV_CACHE_DIR: ${{ github.workspace }}/.cache/uv
-      TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
-      - name: Install the pinned toolchain
-        run: |
-          # pacman expands $repo and $arch.
-          # shellcheck disable=SC2016
-          echo 'Server =https://archive.archlinux.org/repos/2026/11/02/$repo/os/$arch' > /etc/pacman.d/mirrorlist
-          packages=(git python cmake ninja uv arm-none-eabi-gcc arm-none-eabi-newlib arm-none-eabi-binutils)
-          if [ "$TOOLCHAIN" = clang ]; then
-            packages+=(clang clang-tools-extra lld llvm)
-          fi
-          pacman -Syuu --noconfirm --needed "${packages[@]}"
-
       - uses: actions/checkout@v7
         with:
           submodules: false
@@ -92,8 +127,22 @@ jobs:
           filter: blob:none
           fetch-depth: 0
 
-      - name: Let git work in a checkout another user owns
-        run: git config --global --add safe.directory '*'
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore the toolchain
+        id: restore
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: ${{ needs.toolchain.outputs.key }}
+          save: false
+
+      # The dev shell would build it, which is right but takes most of an hour.
+      - name: Warn when the toolchain was not restored
+        if: steps.restore.outputs.restored-key != needs.toolchain.outputs.key
+        shell: bash
+        run: echo "::warning::The toolchain was not restored from the cache, so this job builds it."
 
       - name: Identify uv script dependency inputs
         id: uv-key
@@ -102,15 +151,14 @@ jobs:
       - name: Fetch pinned submodules with shallow history
         run: git -c protocol.version=2 submodule update --init --recursive --depth 1 --jobs 2
 
-      - name: Cache uv packages and interpreters
+      - name: Cache uv packages
         uses: actions/cache@v6
-        if: ${{ !env.ACT }}
         with:
           path: .cache/uv
-          key: ${{ runner.os }}-uv-arch-2026-11-02-${{ steps.uv-key.outputs.hash }}
+          key: ${{ runner.os }}-uv-${{ hashFiles('flake.lock') }}-${{ steps.uv-key.outputs.hash }}
           restore-keys: |
-            ${{ runner.os }}-uv-arch-2026-11-02-
-            ${{ runner.os }}-uv-arch-2026-11-02
+            ${{ runner.os }}-uv-${{ hashFiles('flake.lock') }}-
+            ${{ runner.os }}-uv-
 
       - name: Identify TinyUSB dependency inputs
         id: tinyusb
@@ -118,7 +166,6 @@ jobs:
 
       - name: Cache TinyUSB LPC55 dependencies
         uses: actions/cache@v6
-        if: ${{ !env.ACT }}
         with:
           path: |
             external/tinyusb/hw/mcu/nxp/mcux-devices-lpc
@@ -129,7 +176,6 @@ jobs:
 
       - name: Cache TinyUSB mandatory dependencies
         uses: actions/cache@v6
-        if: ${{ !env.ACT }}
         with:
           path: |
             external/tinyusb/lib/fatfs
