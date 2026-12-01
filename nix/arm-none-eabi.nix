@@ -119,11 +119,21 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     make -C build-gcc install -j1
-    # Arch strips the target libraries' debug sections and notes, and nothing else.
+    # As Arch does: the target libraries lose their debug sections and notes, and the host's
+    # executables and plugins are stripped. Only x86-64 ELF files are: not scripts, and not the
+    # target's.
     find $out/lib/gcc/${target}/${gccVersion} $out/${target}/lib -type f \( -name '*.a' -o -name '*.o' \) \
       -exec $out/bin/${target}-objcopy -R .comment -R .note -R .debug_info -R .debug_aranges \
         -R .debug_pubnames -R .debug_pubtypes -R .debug_abbrev -R .debug_line -R .debug_str \
         -R .debug_ranges -R .debug_loc '{}' \;
+    find $out/bin $out/libexec $out/${target}/bin $out/lib -type f \( -perm -0100 -o -name '*.so*' \) |
+      while read -r f; do
+        # ELF magic, then e_machine (offset 18) 0x3e.
+        head=$(od -An -tx1 -N19 "$f" | tr -d ' \n')
+        if [ "''${head:0:8}" = 7f454c46 ] && [ "''${head:36:2}" = 3e ]; then
+          ''${STRIP:-strip} --strip-unneeded "$f"
+        fi
+      done
     rm -rf $out/share/info $out/share/man/man7
     runHook postInstall
   '';
