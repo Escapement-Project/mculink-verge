@@ -146,6 +146,10 @@ runs that for each compiler.
 
 ## Releases
 
+Before tagging, move the Unreleased entries in the [changelog](CHANGELOG.md) under a heading for
+the new version and the day's date, and add the version's compare link to the list at its end. That
+section is the release's notes.
+
 Pushing a tag that starts with `v` runs `.github/workflows/release.yml`, which publishes a release.
 It attaches three files in the layout verge, the update tool, reads: the image as an S-record, its
 checksum, and a minisign signature whose trusted comment names the file and the tag. verge's

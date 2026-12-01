@@ -2,7 +2,7 @@
 
 The Escapement Project's [contribution guide](https://github.com/Escapement-Project/.github/blob/main/CONTRIBUTING.md)
 applies here: issues, pull requests, commit messages, vendor firmware and the use of LLMs. This
-file adds two rules particular to the firmware. Before a pull request, run the gate in the
+file adds three rules particular to the firmware. Before a pull request, run the gate in the
 README's [Check](README.md#check) section.
 
 ## Timing-critical code is assembly or generated
@@ -34,3 +34,11 @@ updates the table in the same commit. It also says where the new figure comes fr
 [Where the Limits figures come from](MEASUREMENTS.md#where-the-limits-figures-come-from). An entry
 for NXP's firmware marked "not measured yet" is filled only by a bench run that measures it, never
 by an estimate.
+
+## Keep the changelog current
+
+A change that a user, or a tool that drives the probe, would notice adds an entry under Unreleased
+in [CHANGELOG.md](CHANGELOG.md), in the same commit. The entry goes under Added, Changed,
+Deprecated, Removed, Fixed or Security, as
+[Keep a Changelog](https://keepachangelog.com/en/1.0.0/) sorts them. It says what changed for them;
+the commit says how.
