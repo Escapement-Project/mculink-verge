@@ -195,8 +195,7 @@ The repository needs these settings before the first tag:
 To make the files by hand instead:
 
 ```
-arm-none-eabi-objcopy -O srec build/mculink_cjtag.elf \
-    mculink-verge-v0.3.0.s19
+uv run tools/release_image.py build mculink-verge-v0.3.0.s19
 sha256sum mculink-verge-v0.3.0.s19 > mculink-verge-v0.3.0.s19.sha256
 minisign -S -s verge.key -m mculink-verge-v0.3.0.s19 \
     -t "file:mculink-verge-v0.3.0.s19 tag:v0.3.0"

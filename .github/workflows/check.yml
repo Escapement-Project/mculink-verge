@@ -188,6 +188,18 @@ jobs:
       - name: Fetch TinyUSB's NXP dependencies
         run: python external/tinyusb/tools/get_deps.py lpc55
 
+      # A rebuild of the same commit has to give the file a release carries. Before the checks, so
+      # the copy carries none of their build directories.
+      - name: Build the release image from two source directories
+        if: matrix.toolchain == 'gcc'
+        run: |
+          cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/elsewhere"
+          python tools/release_image.py "$RUNNER_TEMP/build-a" "$RUNNER_TEMP/a/mculink-verge.s19"
+          (cd "$RUNNER_TEMP/elsewhere" &&
+            python tools/release_image.py "$RUNNER_TEMP/build-b" "$RUNNER_TEMP/b/mculink-verge.s19")
+          sha256sum "$RUNNER_TEMP/a/mculink-verge.s19" "$RUNNER_TEMP/b/mculink-verge.s19"
+          cmp "$RUNNER_TEMP/a/mculink-verge.s19" "$RUNNER_TEMP/b/mculink-verge.s19"
+
       - name: GCC firmware checks
         if: matrix.toolchain == 'gcc'
         run: uv run tools/gate.py --part firmware --toolchain gcc

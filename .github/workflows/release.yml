@@ -1,7 +1,7 @@
 # Builds the firmware for a version tag, checks it in the emulator, signs it, and attaches it to
 # the tag's release in the layout the verge update tool reads (verge-probe's src/release.rs):
 #
-#   mculink-verge-<tag>.s19          the image, as objcopy -O srec writes it
+#   mculink-verge-<tag>.s19          the image, as tools/release_image.py writes it
 #   mculink-verge-<tag>.s19.sha256   sha256sum's line for it
 #   mculink-verge-<tag>.s19.minisig  minisign's signature; its trusted comment names the file
 #                                    and the tag
@@ -65,21 +65,17 @@ jobs:
         run: python external/tinyusb/tools/get_deps.py lpc55
 
       - name: Build
-        run: |
-          cmake -B build -G Ninja -DBOARD=mcu_link -DTOOLCHAIN=gcc .
-          ninja -C build
+        run: python tools/release_image.py build "out/mculink-verge-${GITHUB_REF_NAME}.s19"
 
       - name: Check the image in the emulator
         run: ninja -C build check
 
-      - name: Name and checksum
+      - name: Checksum and notices
         env:
           TOOLCHAIN: ${{ steps.toolchain.outputs.path }}
         run: |
           set -eu
           name="mculink-verge-${GITHUB_REF_NAME}.s19"
-          mkdir out
-          arm-none-eabi-objcopy -O srec build/mculink_cjtag.elf "out/$name"
           (cd out && sha256sum "$name" > "$name.sha256")
           cp LICENSE THIRD-PARTY-NOTICES.md out/
           cp "$TOOLCHAIN/share/licenses/arm-none-eabi-newlib/COPYING.NEWLIB" \
