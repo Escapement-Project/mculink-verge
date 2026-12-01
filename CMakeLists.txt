@@ -293,10 +293,14 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
   execute_process(COMMAND arm-none-eabi-gcc -mcpu=cortex-m33 -print-libgcc-file-name
                   OUTPUT_VARIABLE _libgcc OUTPUT_STRIP_TRAILING_WHITESPACE)
   get_filename_component(_libgcc_dir "${_libgcc}" DIRECTORY)
-  execute_process(COMMAND arm-none-eabi-gcc -mcpu=cortex-m33 -print-multi-directory
-                  OUTPUT_VARIABLE _multi OUTPUT_STRIP_TRAILING_WHITESPACE)
+  execute_process(COMMAND arm-none-eabi-gcc -mcpu=cortex-m33 -print-file-name=libc_nano.a
+                  OUTPUT_VARIABLE _libc OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT IS_ABSOLUTE "${_libc}")
+    message(FATAL_ERROR "arm-none-eabi-gcc found no libc_nano.a for CPU 0's flags")
+  endif()
+  get_filename_component(_libc_dir "${_libc}" DIRECTORY)
   target_link_options(${PROJECT_NAME} PRIVATE
-    -nostdlib -nostartfiles -L${_libgcc_dir} -L/usr/arm-none-eabi/lib/${_multi})
+    -nostdlib -nostartfiles -L${_libgcc_dir} -L${_libc_dir})
   # As libraries rather than link options, so CMake puts them after the objects that need them.
   target_link_libraries(${PROJECT_NAME} PRIVATE -Wl,--start-group c_nano nosys gcc -Wl,--end-group)
 endif()
@@ -312,9 +316,20 @@ execute_process(COMMAND arm-none-eabi-gcc -mthumb -mcpu=cortex-m33+nodsp+nofp -m
                 OUTPUT_VARIABLE _core1_libc OUTPUT_STRIP_TRAILING_WHITESPACE)
 get_filename_component(_core1_libgcc_dir "${_core1_libgcc}" DIRECTORY)
 get_filename_component(_core1_libc_dir "${_core1_libc}" DIRECTORY)
-if(NOT _core1_libgcc_dir MATCHES "v8-m.main/nofp$" OR NOT _core1_libc_dir MATCHES "v8-m.main/nofp$")
-  message(FATAL_ERROR "No v8-M Mainline soft-float libraries for CPU 1: ${_core1_libgcc_dir}, ${_core1_libc_dir}")
-endif()
+# CPU 1 has no FPU and no DSP extension. A multilib toolchain keeps its libraries for that in
+# thumb/v8-m.main/nofp and a single-library one keeps them at the top, so the check reads what each
+# library was built for, not where it sits.
+foreach(_lib IN ITEMS "${_core1_libgcc}" "${_core1_libc}")
+  execute_process(COMMAND arm-none-eabi-readelf -A "${_lib}"
+                  OUTPUT_VARIABLE _attrs RESULT_VARIABLE _readelf_failed ERROR_QUIET)
+  string(REGEX MATCHALL "Tag_CPU_arch: [^\n]*" _archs "${_attrs}")
+  list(REMOVE_DUPLICATES _archs)
+  list(FILTER _archs EXCLUDE REGEX "^Tag_CPU_arch: (v6S?-M|v8-M\\.(baseline|mainline))$")
+  if(_readelf_failed OR NOT _attrs MATCHES "Tag_CPU_arch: " OR _archs
+     OR _attrs MATCHES "Tag_FP_arch|Tag_ABI_VFP_args: VFP registers|Tag_DSP_extension: Allowed")
+    message(FATAL_ERROR "No v8-M Mainline libraries without FP or DSP for CPU 1: ${_lib} ${_archs}")
+  endif()
+endforeach()
 target_link_options(${CORE1} PRIVATE -nostdlib -nostartfiles -L${_core1_libgcc_dir} -L${_core1_libc_dir})
 target_link_libraries(${CORE1} PRIVATE -Wl,--start-group c_nano nosys gcc -Wl,--end-group)
 if(NO_WARN_RWX_SEGMENTS_SUPPORTED)
