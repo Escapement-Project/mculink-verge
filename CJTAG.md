@@ -72,22 +72,27 @@ Clause 25 covers the OScan formats, 10.4 the escapes, and 9.10 the configuration
 
 The `+armwire` reference build runs the port of cJTAG proposed for ARM's CMSIS-DAP, kept in
 `external/cmsis-dap-cjtag.patch`. CMake applies the patch to a copy of the submodule's sources.
-ARM's `JTAG_DP.c` then frames every JTAG command itself, in all four formats, and
-`src/cjtag_arm_shim.c` maps Verge's vendor commands onto its `DAP_JTAG_Format` and
-`DAP_JTAG_Escape`. So the host tools drive both builds the same way. The gate holds the generated
-frames to that build's with `tools/equiv.py`.
+ARM's `JTAG_DP.c` then frames every JTAG command itself, in all four formats, its `DAP_Connect`
+handles port 3, and `src/cjtag_arm_shim.c` maps Verge's vendor commands onto its `DAP_JTAG_Format`,
+`DAP_JTAG_Escape` and `DAP_JTAG_IdleClock`. So the host tools drive both builds the same way. The
+gate holds the generated frames to that build's with `tools/equiv.py`, at both idle clock levels.
 
-The two differ in one thing on the wire, and it is deliberate. The port lets go of TMSC earlier in
-a frame, as 1149.7 14.2.3 has it: before the rise of the packet ahead of the TDO packet, or with
-TCKC still high once an EOT escape's edges are done. Verge's frames let go just after the fall that
-starts the TDO packet. TMSC's keeper holds the level in between, so the target clocks in the same
-bits either way, and `tools/equiv.py` compares the two hand-offs as one.
+The two differ on the wire in three things, all deliberate, and `tools/equiv.py` compares each pair
+as one. The port lets go of TMSC earlier in a frame, as 1149.7 14.2.3 has it: before the rise of the
+packet ahead of the TDO packet, or with TCKC still high once an EOT escape's edges are done. Verge's
+frames let go just after the fall that starts the TDO packet. TMSC's keeper holds the level in
+between, so the target clocks in the same bits either way. Verge takes the wire back right after the
+fall that ends a TDO packet, driving its output latch's level until the next store, where the port
+stores the next packet's level first and drives after. The target samples nothing with TCKC low, so
+it sees only the stored level. And at idle clock level 0 Verge takes the wire back after a command's
+last frame, where the port leaves it for its next packet.
 
-A frame is entered and left with TCKC low and the wire driven, where conventional JTAG rests TCK
-high. Taking the wire back after the TDO packet moves TMSC from whatever the target drove to what
-the probe's output latch holds, and doing that with TCKC high would put an escape edge in every
-frame. OpenOCD's OScan1 driver sequences the three packets the same way, with TCK resting low
-between them.
+A frame starts with a fall. Taking the wire back after the TDO packet moves TMSC from whatever the
+target drove to what the probe's output latch holds, and doing that with TCKC high would put an
+escape edge in every frame. At idle clock level 0 a command ends with that fall and the take-back,
+and TCKC rests low between commands, as OpenOCD's OScan1 driver leaves TCK. At level 1 a command ends
+with the last packet's rise, and the next command starts with the fall, the take-back and a quarter
+period's wait, since the last packet may have been one the target samples on that fall.
 
 Framing sends no TCKC period of its own. Before leaving OScan2 or OScan6, whose frames outside Shift
 carry no TDO, the host clocks the trailing frame that finishes the target's last move, so it lands

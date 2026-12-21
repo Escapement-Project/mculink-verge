@@ -2,7 +2,7 @@
 
 Verge frames cJTAG, and the host brings the target up: it activates the target's cJTAG adapter,
 switches its format, and leaves it in a known state ([Host
-interface](host-interface.md#cjtag-0x95-and-0x96)). This page says what that takes on TI's parts
+interface](host-interface.md#cjtag-0x95-0x96-and-0x97)). This page says what that takes on TI's parts
 with an ICEPick and a cJTAG adapter, such as the CC13xx and CC26xx families. We worked it out on a
 CC1312R1. `tools/dap.py cjtag --ti`, in mculink-verge, runs the whole sequence against a probe
 running Verge, and exits 1 if an IDCODE it reads is not the one expected.
@@ -30,7 +30,7 @@ The JTAG power domain holds the ICEPick and the cJTAG adapter (TRM 6.4, ICEMelte
 This is TI's XDS110 sequence, from a TI engineer's post of the XDS110 firmware routine (TI E2E
 thread 766675, "CC1352P: How to enable cJTAG OSCAN1 mode on CC13xx and CC26xx device"). Steps 1 to 3
 are raw bits: the escape through `0x96`, and the clocks through `DAP_SWJ_Sequence`. Step 4 goes out
-as OScan1 frames, so the host selects OScan1 when it connects.
+as OScan1 frames, so the host connects with `DAP_Connect(3)` and OScan1 selected.
 
 1. **Reset the adapter and power up the JTAG domain:** a reset escape of 10 TMSC edges, at least 20
    TMS-high clocks, one idle clock, then 200 µs. TI's routine has 8 clocks and no wait. The escape
@@ -52,8 +52,8 @@ as OScan1 frames, so the host selects OScan1 when it connects.
    ECL any count from 4 to 8 works: the extra TMS-low start packets leave the TAP in Run-Test/Idle.
    Without the deselect and the select, every read is all ones.
 5. The IR holds BYPASS from step 2. Load IDCODE, or route the ICEPick, next. The activation moved
-   the target's TAP with raw bits, so bring it to Run-Test/Idle and send the format again before
-   framing on ([Host interface](host-interface.md#select-a-format-0x95)).
+   the target's TAP with raw bits, so bring it to Run-Test/Idle and send the format again before the
+   framed commands ([Host interface](host-interface.md#select-a-format-0x95)).
 
 With step 1 as above, the activation reads the target from any state it can be left in: fresh from
 a pin reset, a live OScan1 or OScan2 session with KeepPoweredinTLR set or clear, after a

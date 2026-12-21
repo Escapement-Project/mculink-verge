@@ -335,7 +335,7 @@ code is generated. CODEGEN.md lists what triggers it.
 
 ARM's command logic stays in C around the generated code: posted reads, WAIT retries, value
 matching and timestamps. The sequence commands `DAP_SWJ_Sequence` and `DAP_SWD_Sequence` run
-ARM's C. Vendor `0x96`'s escapes and a raw `DAP_SWJ_Sequence` sent with a cJTAG format selected run
+ARM's C. Vendor `0x96`'s escapes and a raw `DAP_SWJ_Sequence` on a JTAG or cJTAG connection run
 the project's own C, `cJTAG_Escape` and `cJTAG_Clock` in `src/cjtag.c`, paced by the clock in use.
 `DAP_JTAG_Sequence` runs on the generated scans.
 

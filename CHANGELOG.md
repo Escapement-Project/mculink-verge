@@ -9,9 +9,23 @@ compatibility.
 
 ### Changed
 
+- cJTAG follows revision 0.4 of the interface proposed for CMSIS-DAP. `DAP_Connect(3)` connects
+  cJTAG's pins, with TMSC let go until the first bit. Vendor `0x95` takes 1149.7's SCNFMT numbers, 9,
+  10, 13 and 14, on any connection or none, and keeps the format across `DAP_Connect` and
+  `DAP_Disconnect`; OScan1 is the default. A host that sends `0x95` with 0, 1, 2, 5 or 6, or connects
+  with `DAP_Connect(2)` to frame, gets an error or plain JTAG. Vendor `0x82` reports format 10 and
+  the formats `DAP_Connect(3)` frames.
+- A reset escape, 8 edges or more on vendor `0x96`, lets go of TMSC before it starts and drives the
+  level a TCKC period after the rise. A shorter escape holds the level half a period before the rise.
+- Raw `DAP_SWJ_Sequence` on a JTAG connection moves TMS only while TCK is low.
 - Builds take their compilers from the repository's Nix flake. `nix develop` provides the
   arm-none-eabi GCC and the clang that the checks' baselines come from, at the versions v0.2.1 was
   built with: GCC 16.2.0, binutils 2.47, newlib 4.6.0.20260123 and clang 23.1.5.
+
+### Added
+
+- Vendor `0x97` sets the level TCK and TCKC rest at between commands, and the level `DAP_Connect`
+  sets them to: 1 at power-up and after every `DAP_Disconnect`.
 
 ## [0.2.1] - 2026-12-01
 

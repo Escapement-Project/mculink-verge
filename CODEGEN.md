@@ -16,7 +16,8 @@ cJTAG wire, and the [measurement log](MEASUREMENTS.md) the evidence.
   at most clocks. A lab build keeps JTAG to the lower half too, for the code lab's arena. The two are never in use at once, so each generates its
   code again when it finds the other's there (`gen_owner`).
 - When: most settings arrive in a command of their own: `DAP_SWJ_Clock`, `DAP_SWD_Configure`,
-  `DAP_TransferConfigure`, `DAP_JTAG_Configure`, cJTAG's scan format (`0x95`), a read latency set or
+  `DAP_TransferConfigure`, `DAP_JTAG_Configure`, `DAP_Connect(3)`, cJTAG's scan format (`0x95`), the
+  idle clock level (`0x97`), a read latency set or
   measured through `0x89` or `0x8A`, and pacing turned on or off through `0x8B`. CPU 1 generates the
   new code as that command runs, for the wire in use (`0x89` and `0x8A` for their own wire). For
   JTAG it builds only the scans then, since a host often changes the chain or the framing again

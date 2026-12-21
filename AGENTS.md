@@ -19,8 +19,8 @@ the code that predates the rule and breaks it is the work list:
 - The sequence commands `DAP_SWJ_Sequence` and `DAP_SWD_Sequence`, which every build runs on ARM's
   C. `DAP_JTAG_Sequence` runs on the generated scans.
 - `cJTAG_Escape` and `cJTAG_Clock` (`src/cjtag.c`), C paced by `DAP_Data.clock_delay`: vendor
-  0x96's escapes and raw `DAP_SWJ_Sequence` with an OScan format selected, in product images (user,
-  2026-11-11). The ARM reference build sends the port's. Every constraint on them is a least time;
+  0x96's escapes and raw `DAP_SWJ_Sequence` on port 2 or 3, in product images (user, 2026-11-11).
+  The ARM reference build sends the port's. Every constraint on them is a least time;
   `tools/jtagcheck.py --wire raw` holds both compilers to them.
 
 **Keep the ARM reference build plain.** It tests what a typical ARM-reference probe does: ARM's

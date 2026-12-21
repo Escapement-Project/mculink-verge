@@ -94,22 +94,23 @@ Send `[0x82]`. The reply's fields, counted from the byte after the ID:
 | Offset | Field |
 | --- | --- |
 | 0 to 4 | `CJTAG` in ASCII |
-| 5 | Format version: 9 |
+| 5 | Format version: 10 |
 | 6 | Capability flags |
 | 7 | Length of the build string, `n` |
 | 8 to 7+n | The build string, `n` bytes, with no terminator |
 | 8+n | Board: 0 the standalone MCU-Link, 1 the MCU-Link Pro. 2 is reserved for an on-board MCU-Link, one built onto an NXP evaluation board, which Verge does not support |
 | 9+n to 12+n | 0, u32 |
 | 13+n to 16+n | Extended capabilities, u32 |
+| 17+n to 20+n | The scan formats `DAP_Connect(3)` frames, u32: bit n for SCNFMT n, 0 where the probe has no cJTAG |
 
-Format 9 holds every field above. On the HID interface the reply is padded to 64 bytes, and the
+Format 10 holds every field above. On the HID interface the reply is padded to 64 bytes, and the
 bytes after the extended capabilities are padding. A later format adds fields only at the end, and
 raises the format version, so read the fields you know and ignore any after them.
 
 The capability flags, byte 6:
 
 - **Bit 0:** reserved, always 0.
-- **Bit 1:** cJTAG framing is on as the probe answers.
+- **Bit 1:** cJTAG framing is on as the probe answers: a `DAP_Connect(3)` connection.
 - **Bit 2:** [target sense](#target-sense-0x86), `0x86`.
 - **Bit 3:** the SWD transfers are generated, and `0x89` is there
   ([Commands Verge's own tools use](#commands-verges-own-tools-use)).
@@ -140,18 +141,39 @@ Bits 2, 5, 7, 8 and 9 come with bit 0. Bits 3 and 4 are set on a Pro whose J15 l
 it booted. Bit 6 comes with capability flag bit 6. Bit 10 comes with flag bit 6 where bit 0 is
 clear. The other bits are reserved.
 
-## cJTAG: `0x95` and `0x96`
+## cJTAG: `0x95`, `0x96` and `0x97`
 
 cJTAG, IEEE 1149.7, carries JTAG over two pins: TCKC on SWCLK/TCK and TMSC on SWDIO/TMS. It frames
 each JTAG clock in one of several scan formats. Verge frames OScan1, OScan2, OScan5 and OScan6.
 
-Two commands drive it. They are the `DAP_JTAG_Format` and `DAP_JTAG_Escape` proposed for CMSIS-DAP
-([CMSIS-DAP#8](https://github.com/ARM-software/CMSIS-DAP/pull/8), IDs `0x24` and `0x25` there), at
-vendor IDs until Arm assigns them. Verge does not set the capability bit the proposal gives
-`DAP_Info` (Info1 bit 1): a host learns the commands are there from `0x82`. The host activates the
-target itself, with escapes and raw bits. The probe never changes the target's format.
+The interface is revision 0.4 of the cJTAG extension proposed for CMSIS-DAP
+([CMSIS-DAP#8](https://github.com/ARM-software/CMSIS-DAP/pull/8)). `DAP_Connect(3)` connects cJTAG's
+pins. Three commands sit at vendor IDs until Arm assigns them: `DAP_JTAG_Format` (`0x24` in the
+proposal), `DAP_JTAG_Escape` (`0x25`) and `DAP_JTAG_IdleClock` (`0x26`). Verge does not set the
+capability bit the proposal gives `DAP_Info` (Info1 bit 1), and does not answer `DAP_Info` `0xF2`. A
+host learns that the commands are there, and which formats `DAP_Connect(3)` frames, from `0x82`
+format 10. The host activates the target itself, with escapes and raw bits. The probe never changes
+the target's format.
 
 The commands do what the proposal says. The wire timing below is Verge's own.
+
+### Connect: `DAP_Connect(3)`
+
+`DAP_Connect(3)` sets up cJTAG's pins. TCKC is driven straight at the idle clock level (`0x97`),
+TMSC is let go, since the target may be driving it, and TDI and TDO are left undriven. nRESET stays
+as the host left it. The first framed or raw bit takes TMSC. From then on the probe frames
+`DAP_JTAG_Sequence`, `DAP_JTAG_IDCODE`, `DAP_Transfer`, `DAP_TransferBlock` and `DAP_WriteABORT` in
+the format `0x95` set. On an on-board MCU-Link `DAP_Connect(3)` answers 0.
+
+`DAP_Connect(2)` sets up JTAG's pins with TCK driven straight at the idle clock level. Between port
+2 and port 3 on a live connection only TMS and TDI change, and TCK goes to the idle clock level: an
+edge only after an escape at level 1. `DAP_Connect(1)` and `DAP_Disconnect` end framing.
+
+`DAP_Connect`, `DAP_Disconnect`, `0x95` and `0x97` send no TCKC period of their own. In OScan2 and
+OScan6 the last frame outside Shift moves the target's TAP at the next TCKC rise, whatever drives
+it (1149.7 25.6.1). So before it stops framing, a host sends one more frame, and the move lands on a
+rise it chose: TMS 0 in Run-Test/Idle, Pause-DR or Pause-IR, or TMS 1 in Test-Logic-Reset. That
+frame's own move keeps the TAP where it is, so whichever rise completes it changes nothing.
 
 ### Select a format: `0x95`
 
@@ -159,81 +181,78 @@ Send `[0x95, format]`. The reply is `[0x95, status]`.
 
 | `format` | Selects |
 | --- | --- |
-| 0 | Conventional JTAG |
-| 1, 2, 5, 6 | OScan1, OScan2, OScan5, OScan6: 1149.7's SCNFMT 9, 10, 13 and 14 |
+| 9 | OScan1 |
+| 10 | OScan2 |
+| 13 | OScan5 |
+| 14 | OScan6 |
 
-Any other value answers `DAP_ERROR` and changes nothing. So does any value over SWD. A host finds
-which formats the probe has by trying them after `DAP_Disconnect`: the disconnect, OScan1, 2, 5
-and 6, then 0, fit in one `DAP_ExecuteCommands`, and move no pin.
+These are 1149.7's SCNFMT numbers. Any other value answers `DAP_ERROR` and changes nothing. The
+probe takes `0x95` on any connection or none, and keeps the format across `DAP_Connect` and
+`DAP_Disconnect`. It frames in OScan1 from power-up. `0x95` moves no pin. On a `DAP_Connect(3)`
+connection the next frame is in the new format: the host has already switched the target, with
+STFMT and its check packet.
 
-- **Selected while disconnected, a format waits for the connection.** `0x95` with no connection
-  moves no pin, and the next `DAP_Connect(2)` starts in that format. Every `DAP_Connect` the probe
-  accepts uses the selection up, whichever port it opens, so a host that connects without selecting
-  gets conventional JTAG. `DAP_Disconnect` clears the selection, and a `DAP_Connect` the probe
-  refuses changes nothing.
-- **Connect with a disconnect, the format and the connect, in one `DAP_ExecuteCommands`:**
-  `[0x7F, 3, 0x03, 0x95, 2, 0x02, 2]` for OScan2. A host that stopped without disconnecting leaves
-  its connection open. `0x95` on that connection changes its format at once, and the connect after
-  it comes up in conventional JTAG. In one command, a host that stops halfway leaves no selection
-  for the next host's connect.
-- **A connection into an OScan format** sets the pins straight to cJTAG: TCKC driven low first,
-  then TMSC driven high, and TDI let go to the probe's pull-up. No conventional JTAG goes onto the
-  wire, and TCKC makes no period. On the Pro, TCK's pull-down already holds TCKC low. Elsewhere TCKC
-  may rest high on the target's pull-up before the connection, and the target then sees one fall; a
-  target sampling TMSC on the falling edge reads 1 there.
-- **On a JTAG connection, `0x95` changes the format at once.** A connection in conventional JTAG
-  has its pins set up as Arm's are: TCK, TMS and TDI driven high. Into an OScan format TCKC goes low
-  and TDI is let go, so TCKC makes one fall. Back to 0, TDI is driven high again.
-- **From one OScan format to another,** nothing is sent. The host has already switched the target,
-  with STFMT and its check packet.
-- **`0x95`, `DAP_Connect` and `DAP_Disconnect` send no TCKC period of their own.** TCKC can still
-  rise once. `DAP_Connect` in conventional JTAG sets the clock pin high, as Arm's does.
-  After `DAP_Disconnect` TCKC rests on the target's pull-up. In OScan2 and OScan6 the last frame
-  outside Shift moves the target's TAP at the next TCKC rise, whatever drives it (1149.7 25.6.1).
-  So before it stops framing, a host sends one more frame, and the move lands on a rise it chose:
-  TMS 0 in Run-Test/Idle, Pause-DR or Pause-IR, or TMS 1 in Test-Logic-Reset. That frame's own move
-  keeps the TAP where it is, so whichever rise completes it changes nothing.
-- **OScan2, 5 and 6** frame each JTAG clock by the state of the target's TAP, so the probe follows
-  it from Run-Test/Idle, starting where the format takes effect: at the connection, or at `0x95` on
-  a live one. Have the TAP in Run-Test/Idle then. Sending the same value again restates it. Only the
-  commands that go out as frames move the state the probe follows. Raw `DAP_SWJ_Sequence`, `0x96`,
-  `DAP_SWD_Sequence` and `DAP_SWJ_Pins` can move the target's TAP, but never the probe's state.
-  After one of them moves the target's TAP, as the activation does, bring the TAP to Run-Test/Idle
-  and send the format again. The frame before a check packet does not move the target's TAP
-  (1149.7 25.6.2 b), so send it as TMS 0 in Run-Test/Idle, where the probe's state stays right
-  either way.
+OScan2, 5 and 6 frame each JTAG clock by the state of the target's TAP, so the probe follows it.
+`0x95` sets the state it follows to Run-Test/Idle, every time, the same format included. Have the
+TAP in Run-Test/Idle then. Only framed commands move the state the probe follows. Raw
+`DAP_SWJ_Sequence`, `0x96`, `DAP_SWD_Sequence`, `DAP_SWJ_Pins` and anything on port 2 can move the
+target's TAP, but never the probe's state. After one of them moves the target's TAP, as the
+activation does, bring the TAP to Run-Test/Idle and send the format again. The frame before a check
+packet does not move the target's TAP (1149.7 25.6.2 b), so send it as TMS 0 in Run-Test/Idle, where
+the probe's state stays right either way.
 
-With an OScan format selected on a JTAG connection, `DAP_JTAG_Sequence`, `DAP_JTAG_IDCODE`,
-`DAP_Transfer`, `DAP_TransferBlock` and `DAP_WriteABORT` go out as frames. In OScan2 and OScan6 a
-frame outside Shift-DR and Shift-IR has no TDO slot, and a TDO bit captured from one reads 1.
-`DAP_SWJ_Sequence` sends raw bits, one TCKC period each, as Arm's does. But TMSC moves only while
-TCKC is low, a quarter period after the fall. Arm's moves it with SWCLK high, just before the fall,
-which leaves a target sampling on the falling edge almost no setup, and leaves SWCLK high between
-commands. `DAP_SWD_Sequence` and `DAP_SWJ_Pins` are Arm's, and keeping them off the cJTAG pins is
-the host's job.
+In OScan2 and OScan6 a frame outside Shift-DR and Shift-IR has no TDO slot, and a TDO bit captured
+from one reads 1.
 
-TCKC rests low between commands and between frames. After each fall on which the target samples a
-bit the probe drove, TMSC moves no sooner than a quarter period later, in frames and from one
-command to the next: a quarter of the clock the probe runs, rounded up to a whole core cycle. A
-target sampling on the falling edge gets that as hold. One sampling on the rising edge gets the rest
-of the low phase as setup, which at the fastest clocks comes down to one core cycle, 6.7 ns.
+### Set the idle clock level: `0x97`
+
+Send `[0x97, level]`, with `level` 0 or 1. The reply is `[0x97, status]`.
+
+The level is where TCK and TCKC rest after every command that clocks JTAG or cJTAG, raw
+`DAP_SWJ_Sequence` included, and where `DAP_Connect(2)` and `DAP_Connect(3)` set them. It is 1 at
+power-up and after every `DAP_Disconnect`. The probe takes `0x97` on any connection or none, and it
+moves no pin. Any other level answers `DAP_ERROR` and changes nothing. The proposal recommends 0 for
+cJTAG, set before `DAP_Connect`. With TCKC resting high, a TAP.7 with power control enabled may power
+down after 1 ms (1149.7 18.10).
+
+### Raw bits and the wire
+
+`DAP_SWJ_Sequence` on port 2 or 3 sends raw bits, one TCK period each, as Arm's does. But each period
+starts with the fall, and TMS moves only while TCK is low: on port 3 a quarter period after the
+fall, on port 2 right after it. Arm's moves it with SWCLK high, just before the fall, which on
+cJTAG's pins is an escape edge. The sequence ends at the idle clock level. Where TCK rests high after
+raw bits on port 2, the next command that clocks JTAG lowers it before moving TMS. On port 1 and with
+no connection, `DAP_SWJ_Sequence` is Arm's. `DAP_SWD_Sequence` and `DAP_SWJ_Pins` are Arm's, and
+keeping them off the cJTAG pins is the host's job.
+
+After each fall on which the target samples a bit the probe drove, TMSC moves no sooner than a
+quarter period later, in frames and from one command to the next: a quarter of the clock the probe
+runs, rounded up to a whole core cycle. A target sampling on the falling edge gets that as hold. One
+sampling on the rising edge gets the rest of the low phase as setup, which at the fastest clocks comes
+down to one core cycle, 6.7 ns.
 
 In each frame the probe lets go of TMSC just after the fall that starts the target's TDO bit, and
 drives it again just after the next fall. So the probe's TMS bit stays driven through both its
-edges. The proposal allows a probe to let go sooner, by the rise of the bit before the target's.
+edges. The proposal allows a probe to let go sooner, by the rise of the bit before the target's. At
+idle clock level 0 TCKC rests low, and the probe takes TMSC back after the last frame. At level 1
+TCKC rests high after the last packet's rise, and the next command's first fall ends it. After a TDO
+packet TMSC stays let go until that fall.
 
 ### Send an escape: `0x96`
 
 Send `[0x96, edges, level]`, with `edges` from 2 to 255 and `level` 0 or 1. The reply is
 `[0x96, status]`.
 
-The probe sets TMSC to `level` with TCKC low, a quarter period after the last fall and a quarter
-period before the rise. Then it makes one TCKC period with `edges` TMSC transitions while TCKC is
-high, so an odd count leaves TMSC at the other level. The rise, each edge and the fall come one TCKC
-period after the one before, at the clock `DAP_SWJ_Clock` set. That meets 1149.7 10.4.2 c) whenever
-the clock is within the target's rating. The host picks the count and the clock, and with them how
-long TCKC stays high: `edges` + 1 periods. At 10 kHz a 10-edge escape takes 1.1 ms, past the 1 ms
-after which a TAP.7 in power-control mode 0 may power down (18.10). 1149.7 reads 4 or 5 edges as a
+The probe lowers TCKC first, wherever it rests. For 2 to 7 edges it sets TMSC to `level` a quarter
+period after that fall, and raises TCKC at least half a period later. For 8 or more, a reset, it lets
+go of TMSC before the fall, raises TCKC half a period later, and drives `level` a period after the
+rise, so a target that was driving TMSC has let go by then. Driving `level` can add one edge, and
+1149.7 reads either count as a reset. Then the probe makes `edges` TMSC transitions while TCKC is
+high, so an odd count leaves TMSC at the other level. Each edge and the fall come one TCKC period
+after the one before, at the clock `DAP_SWJ_Clock` set. That meets 1149.7 10.4.2 c) whenever the
+clock is within the target's rating. The host picks the count and the clock, and with them how long
+TCKC stays high: `edges` + 1 periods. At 10 kHz a 10-edge escape takes 1.1 ms, past the 1 ms after
+which a TAP.7 in power-control mode 0 may power down (18.10). 1149.7 reads 4 or 5 edges as a
 deselection, 6 or 7 as a selection and 8 or more as a reset. The target counts the escape's period
 as a bit, so the probe waits a quarter period after its fall. With an even count that bit is `level`
 (1149.7 10.4.2 h). An odd count leaves the other level before the fall, and targets can read that
@@ -241,10 +260,10 @@ bit either way, so send even counts. Until the escape ends the probe answers no 
 request, and no Verge Aux request but `0x90` modes 7, 10, 13 and 15, which CPU 0 answers itself. A
 255-edge escape takes 28 s at 9 Hz.
 
-It needs a JTAG connection, in any format, and leaves the format and framing as they were. It does
-not move the TAP state the probe follows in OScan2, 5 and 6. In conventional JTAG, where TCK rests
-high, the probe lowers TCK first and leaves it low. With no JTAG connection, 0 or 1 edges, or a
-`level` above 1, it answers `DAP_ERROR`.
+It needs `DAP_Connect(2)` or `DAP_Connect(3)`, and leaves the format and framing as they were. It
+does not move the TAP state the probe follows in OScan2, 5 and 6. The escape ends with TCKC low,
+whatever the idle clock level. With no such connection, 0 or 1 edges, or a `level` above 1, it
+answers `DAP_ERROR`.
 
 ## Target sense: `0x86`
 

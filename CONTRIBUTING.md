@@ -23,8 +23,8 @@ timing comes from before the rule, and is the list of what to replace:
 - The sequence commands `DAP_SWJ_Sequence` and `DAP_SWD_Sequence`, which every build runs on ARM's
   C. `DAP_JTAG_Sequence` runs on the generated scans.
 - `cJTAG_Escape` and `cJTAG_Clock` in `src/cjtag.c`, C paced by `DAP_Data.clock_delay`. They send
-  vendor command `0x96`'s escapes, and a raw `DAP_SWJ_Sequence` while an OScan format is
-  selected, in product images. The ARM reference build sends the port's. Every constraint on them
+  vendor command `0x96`'s escapes, and a raw `DAP_SWJ_Sequence` on a JTAG or cJTAG connection, in
+  product images. The ARM reference build sends the port's. Every constraint on them
   is a least time, and `tools/jtagcheck.py --wire raw` holds both compilers to them.
 
 ## Keep the Limits table current
