@@ -346,16 +346,17 @@ def check_led_inputs(c: Checker, core1: str, request_slots: int) -> None:
     c.check((on, off) == (1, 0), f"DAP_HostStatus connected/disconnected left led_connected {on}/{off}")
 
     steps = (("DAP_Connect SWD", bytes([0x02, 1]), LED_WIRE_SWD), ("DAP_Connect JTAG", bytes([0x02, 2]), LED_WIRE_JTAG),
-             ("vendor 0x95 OScan1", bytes([0x95, 1]), LED_WIRE_CJTAG), ("vendor 0x95 JTAG", bytes([0x95, 0]), LED_WIRE_JTAG),
-             ("vendor 0x95 OScan2, then DAP_Disconnect", bytes([0x95, 2]), LED_WIRE_CJTAG),
+             ("vendor 0x95 OScan1 on JTAG", bytes([0x95, 9]), LED_WIRE_JTAG),
+             ("DAP_Connect cJTAG from JTAG", bytes([0x02, 3]), LED_WIRE_CJTAG),
+             ("vendor 0x95 OScan2 while framing", bytes([0x95, 10]), LED_WIRE_CJTAG),
              ("DAP_Disconnect", bytes([0x03]), LED_WIRE_NONE),
-             ("vendor 0x95 OScan2 while disconnected", bytes([0x95, 2]), LED_WIRE_NONE),
-             ("DAP_Connect JTAG into that selection", bytes([0x02, 2]), LED_WIRE_CJTAG),
-             ("vendor 0x95 OScan2 again", bytes([0x95, 2]), LED_WIRE_CJTAG),
-             ("DAP_Connect JTAG while framing", bytes([0x02, 2]), LED_WIRE_JTAG))
+             ("DAP_Connect cJTAG", bytes([0x02, 3]), LED_WIRE_CJTAG),
+             ("DAP_Connect JTAG from cJTAG", bytes([0x02, 2]), LED_WIRE_JTAG),
+             ("DAP_Connect cJTAG again", bytes([0x02, 3]), LED_WIRE_CJTAG),
+             ("DAP_Connect SWD from cJTAG", bytes([0x02, 1]), LED_WIRE_SWD))
     for name, request, want in steps:
         probe.command(request)
         got = probe.uc.mem_read(wire, 1)[0]
         c.check(got == want, f"{name} left led_wire {got}, wanted {want}")
-    c.note("LED inputs: DAP_HostStatus sets led_connected, and DAP_Connect, DAP_Disconnect and vendor 0x95 set "
-           "led_wire, in dap_shared")
+    c.note("LED inputs: DAP_HostStatus sets led_connected, and DAP_Connect and DAP_Disconnect set led_wire, in "
+           "dap_shared")

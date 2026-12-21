@@ -1,11 +1,8 @@
 # Wires that clock faster than the host asked for, which the gate accepts. Only ARM's paths (the
 # +armwire build) have any: README.md, "Check", says why.
-cjtag@10MHz
-cjtag@20MHz
 cjtag2@10MHz
-cjtag2@20MHz
 cjtag5@10MHz
-cjtag5@20MHz
+cjtag@10MHz
 jtag@10MHz
 jtag@20MHz
 jtag@50MHz

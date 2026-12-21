@@ -147,9 +147,9 @@ def main() -> int:
                     # coding, which a host sends when it opens the port.
                     allow=("__NVIC_SystemReset", "vcom_configure"))
     check_sram_code(c, args.core1, "CPU 1 waits for work", ("wait_for_mailbox",))
-    # Allowed: ARM's processing of every command not routed in src/dap_dispatch.c, regenerating
-    # the transfers when an input changed, and the first DAP_Transfer after a line reset or a
-    # DAP_JTAG_Configure, which may measure the read latency. The generated paths only where they
+    # Allowed: ARM's processing of every command not routed in src/dap_dispatch.c, raw output on port 2
+    # or 3, which is as slow as ARM's on SWD, regenerating the transfers when an input changed, and the
+    # first DAP_Transfer after a line reset or a DAP_JTAG_Configure, which may measure the read latency. The generated paths only where they
     # are built: the ARM reference build sends transfers to ARM's processing.
     generated = ("SWD_TransferBlock", "SWD_TransferCommand", "JTAG_TransferCommand", "jgen_TransferBlock",
                  "block_whole", "jgen_IR", "jtag_gen_ready", "jtag_gen_ready_transfers", "jtag_gen_learn",
@@ -159,7 +159,8 @@ def main() -> int:
     check_sram_code(c, args.core1, "CPU 1 runs a command's dispatch",
                     ("serve", "DAP_ExecuteCommandSized", "execute_one", "DAP_ProcessCommand", "transfer_block",
                      "memcpy") + generated,
-                    allow=("arm_command", "arm_DAP_ProcessCommand", "regenerate", "swd_sweep_connect", "jtag_sweep_connect"))
+                    allow=("arm_command", "arm_DAP_ProcessCommand", "cJTAG_Clock", "regenerate", "swd_sweep_connect",
+                           "jtag_sweep_connect"))
     # The generators, where they are built: every connect-time latency search runs one many times
     # (src/hot.h, GEN_PATH). Allowed: what each compiler calls to zero a struct.
     # The JTAG generator's transfer emitter stays in flash: a search builds scans alone, and

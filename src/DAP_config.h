@@ -367,16 +367,16 @@ of the same I/O port. The following SWDIO I/O Pin functions are provided:
 
 // Configure DAP I/O pins ------------------------------
 
-/** Setup JTAG I/O pins: TCK, TMS, TDI and TDO.
-Configures the DAP Hardware I/O pins for JTAG mode:
- - TCK, TMS, TDI to output mode and set to high level.
- - TDO to input mode.
- - nRESET stays as the host left it: let go, unless \ref PIN_nRESET_OUT holds it low.
-*/
-__STATIC_INLINE void PORT_JTAG_SETUP (void) {
+/** JTAG's pins as \ref PORT_JTAG_SETUP sets them, with TCK driven straight at `tck`, 0 or 1: the
+product image's DAP_Connect(2), at the idle clock level. */
+__STATIC_INLINE void PORT_JTAG_SETUP_AT (uint32_t tck) {
 
   // TCK
-  DBGIF_TCK_SWCLK_GPIO->SET[DBGIF_TCK_SWCLK_PORT]    = (1U << DBGIF_TCK_SWCLK_PIN);
+  if (tck != 0U) {
+    DBGIF_TCK_SWCLK_GPIO->SET[DBGIF_TCK_SWCLK_PORT] = (1U << DBGIF_TCK_SWCLK_PIN);
+  } else {
+    DBGIF_TCK_SWCLK_GPIO->CLR[DBGIF_TCK_SWCLK_PORT] = (1U << DBGIF_TCK_SWCLK_PIN);
+  }
   DBGIF_TCK_SWCLK_GPIO->DIRSET[DBGIF_TCK_SWCLK_PORT] = (1U << DBGIF_TCK_SWCLK_PIN);
 
   // TDI
@@ -390,6 +390,16 @@ __STATIC_INLINE void PORT_JTAG_SETUP (void) {
 
   // TDO
   DBGIF_TDO_SWO_GPIO->DIRCLR[PIN_SWO_TDO_PORT] = (1U << PIN_SWO_TDO_PIN);
+}
+
+/** Setup JTAG I/O pins: TCK, TMS, TDI and TDO.
+Configures the DAP Hardware I/O pins for JTAG mode:
+ - TCK, TMS, TDI to output mode and set to high level.
+ - TDO to input mode.
+ - nRESET stays as the host left it: let go, unless \ref PIN_nRESET_OUT holds it low.
+*/
+__STATIC_INLINE void PORT_JTAG_SETUP (void) {
+  PORT_JTAG_SETUP_AT(1U);
 }
 
 /** Setup SWD I/O pins: SWCLK and SWDIO.
@@ -413,53 +423,51 @@ __STATIC_INLINE void PORT_SWD_SETUP (void) {
   DBGIF_TDI_GPIO->DIRCLR[DBGIF_TDI_PORT] = (1U << DBGIF_TDI_PIN);
 }
 
-/** A JTAG connection changing to an OScan format: TCKC low, TDI let go. TMSC is already driven, and
-nRESET stays as the host left it. */
-__STATIC_INLINE void PORT_CJTAG_FROM_JTAG (void) {
-  DBGIF_TCK_SWCLK_GPIO->CLR[DBGIF_TCK_SWCLK_PORT] = (1U << DBGIF_TCK_SWCLK_PIN);
-  DBGIF_TDI_GPIO->DIRCLR[DBGIF_TDI_PORT] = (1U << DBGIF_TDI_PIN);
-}
+/** DAP_Connect(3) from no connection or SWD: cJTAG's pins. TCKC is driven at the level its output
+latch already holds, the idle clock level, which the caller writes first. TMSC is let go: the target
+may be driving it, and the first cJTAG bit takes it. TDI and TDO are left undriven: cJTAG does not
+use them. nRESET stays as the host left it. */
+__STATIC_INLINE void PORT_CJTAG_SETUP (void) {
 
-/** An OScan connection changing back to conventional JTAG: TDI driven high again, as PORT_JTAG_SETUP
-leaves it. TCK stays low, so no clock goes out; ARM's JTAG clocks start with a fall either way. */
-__STATIC_INLINE void PORT_CJTAG_TO_JTAG (void) {
-  DBGIF_TDI_GPIO->SET[DBGIF_TDI_PORT]    = (1U << DBGIF_TDI_PIN);
-  DBGIF_TDI_GPIO->DIRSET[DBGIF_TDI_PORT] = (1U << DBGIF_TDI_PIN);
-}
-
-/** DAP_Connect port 2 straight into an OScan format selected while disconnected. TCKC goes low
-before TMSC is driven high, so the target sees no TMSC edge while TCKC is high, which it would count
-as an escape edge. TDI and TDO are left undriven: cJTAG does not use them. nRESET stays as the host
-left it. */
-__STATIC_INLINE void PORT_CJTAG_CONNECT (void) {
-
-  // TCKC, low
-  DBGIF_TCK_SWCLK_GPIO->CLR[DBGIF_TCK_SWCLK_PORT]    = (1U << DBGIF_TCK_SWCLK_PIN);
+  // TCKC
   DBGIF_TCK_SWCLK_GPIO->DIRSET[DBGIF_TCK_SWCLK_PORT] = (1U << DBGIF_TCK_SWCLK_PIN);
 
-  // TMSC, high
-  DBGIF_TMS_SWDIO_GPIO->SET[DBGIF_TMS_SWDIO_PORT]           = (1U << DBGIF_TMS_SWDIO_PIN);
-  DBGIF_TMS_SWDIO_GPIO->DIRSET[DBGIF_TMS_SWDIO_PORT]        = (1U << DBGIF_TMS_SWDIO_PIN);
-  DBGIF_TMS_SWDIO_TXEN_GPIO->SET[DBGIF_TMS_SWDIO_TXEN_PORT] = (1U << DBGIF_TMS_SWDIO_TXEN_PIN);
+  // TMSC
+  DBGIF_TMS_SWDIO_TXEN_GPIO->CLR[DBGIF_TMS_SWDIO_TXEN_PORT] = (1U << DBGIF_TMS_SWDIO_TXEN_PIN);
+  DBGIF_TMS_SWDIO_GPIO->DIRCLR[DBGIF_TMS_SWDIO_PORT]        = (1U << DBGIF_TMS_SWDIO_PIN);
 
   // TDI and TDO
   DBGIF_TDI_GPIO->DIRCLR[DBGIF_TDI_PORT] = (1U << DBGIF_TDI_PIN);
   DBGIF_TDO_SWO_GPIO->DIRCLR[PIN_SWO_TDO_PORT] = (1U << PIN_SWO_TDO_PIN);
 }
 
-#ifdef ARM_CJTAG
-/** The ARM reference build's cJTAG, external/cmsis-dap-cjtag.patch: its three hooks are the ones
-above. */
-#define DAP_CJTAG 1
-__STATIC_INLINE void PORT_CJTAG_SETUP (void) {
-  PORT_CJTAG_CONNECT();
-}
+/** DAP_Connect(3) on a JTAG connection: TMSC and TDI let go. TCKC and nRESET stay as they are. */
 __STATIC_INLINE void PORT_CJTAG_ENTER (void) {
-  PORT_CJTAG_FROM_JTAG();
+
+  // TMSC
+  DBGIF_TMS_SWDIO_TXEN_GPIO->CLR[DBGIF_TMS_SWDIO_TXEN_PORT] = (1U << DBGIF_TMS_SWDIO_TXEN_PIN);
+  DBGIF_TMS_SWDIO_GPIO->DIRCLR[DBGIF_TMS_SWDIO_PORT]        = (1U << DBGIF_TMS_SWDIO_PIN);
+
+  // TDI
+  DBGIF_TDI_GPIO->DIRCLR[DBGIF_TDI_PORT] = (1U << DBGIF_TDI_PIN);
 }
+
+/** DAP_Connect(2) on a cJTAG connection: TMS driven at the level its output latch holds, and TDI
+driven high, as PORT_JTAG_SETUP leaves it. TCK and nRESET stay as they are. */
 __STATIC_INLINE void PORT_CJTAG_EXIT (void) {
-  PORT_CJTAG_TO_JTAG();
+
+  // TMS
+  DBGIF_TMS_SWDIO_GPIO->DIRSET[DBGIF_TMS_SWDIO_PORT]        = (1U << DBGIF_TMS_SWDIO_PIN);
+  DBGIF_TMS_SWDIO_TXEN_GPIO->SET[DBGIF_TMS_SWDIO_TXEN_PORT] = (1U << DBGIF_TMS_SWDIO_TXEN_PIN);
+
+  // TDI
+  DBGIF_TDI_GPIO->SET[DBGIF_TDI_PORT]    = (1U << DBGIF_TDI_PIN);
+  DBGIF_TDI_GPIO->DIRSET[DBGIF_TDI_PORT] = (1U << DBGIF_TDI_PIN);
 }
+
+#ifdef ARM_CJTAG
+/** The ARM reference build's cJTAG, external/cmsis-dap-cjtag.patch, with the hooks above. */
+#define DAP_CJTAG 1
 #endif
 
 /** Disable JTAG/SWD I/O Pins.

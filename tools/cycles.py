@@ -507,6 +507,8 @@ class TimedCjtagTarget:
         self.escape: list[int] = []
         self.escape_edges = 0  # every TMSC move with TCKC high that was part of an EOT escape
         self.packet = 0  # the packet whose cycle this is: 0 nTDI, 1 TMS, 2 TDO
+        # A target attached with TCKC high first sees the fall that ends a packet from before it.
+        self.risen = False
         self.single = False  # the frame under way is OScan2's one TMS packet
         self.tdi = 1
         self.wanted = 0
@@ -560,6 +562,7 @@ class TimedCjtagTarget:
         return True
 
     def rise(self, cycle: int, driven: str) -> None:
+        self.risen = True
         if self.packet == 2:
             return
         if self.packet == 0:
@@ -591,6 +594,8 @@ class TimedCjtagTarget:
             self.problems.append(f"frame {self.frames} entered Test-Logic-Reset, which drops OScan1")
 
     def fall(self, cycle: int) -> None:
+        if not self.risen:
+            return
         # Which falls end a packet the probe drove: nTDI, TMS, OScan6's PAD, OScan2's single TMS
         # packet, all but the TDO packet. Decided before the state below moves on.
         self.sampled_fall = None if (self.packet == 2 and not self.single) else cycle
@@ -953,6 +958,12 @@ class Machine:
         self._hook: int | None = None
         if restart_at:
             self._hook_code(True)
+        # DAP_Setup's cJTAG defaults, OScan1 and idle clock level 1. The startup code and core1_main do
+        # not run here, and the ARM reference build's port keeps both in DAP_Data, which only DAP_Setup
+        # sets; link-time optimisation can fold it into core1_main, so it is not always there to call.
+        if "DAP_ProcessCommand" in self.sym:  # CPU 1's image, not CPU 0's
+            self.command(bytes([ID_JTAG_IDLE_CLOCK, 1]))
+            self.command(bytes([ID_JTAG_FORMAT, JTAG_FORMAT["cjtag"]]))
 
     def install_allocator_traps(self, linked_symbols: dict[str, int], elf: str) -> None:
         if os.environ.get("MCULINK_CHECK_ALLOCATIONS") != "1":
@@ -1462,16 +1473,17 @@ def u16(v: int) -> bytes:
     return v.to_bytes(2, "little")
 
 
-# The cJTAG wires, OScan1, 2, 5 and 6, which the probe frames once DAP_JTAG_Format (vendor 0x95)
-# selects one on a JTAG connection. The TAP starts in Run-Test/Idle, as a host leaves it after driving
+# The cJTAG wires, OScan1, 2, 5 and 6, which the probe frames on port 3 in the format DAP_JTAG_Format
+# (vendor 0x95) stores, by SCNFMT. The TAP starts in Run-Test/Idle, as a host leaves it after driving
 # the activation itself.
 TWO_PIN = ("cjtag", "cjtag2", "cjtag5", "cjtag6")
-JTAG_FORMAT = {"cjtag": 1, "cjtag2": 2, "cjtag5": 5, "cjtag6": 6}
+JTAG_FORMAT = {"cjtag": 9, "cjtag2": 10, "cjtag5": 13, "cjtag6": 14}
 
 
-def cjtag_enter(wire: str) -> bytes:
-    """DAP_JTAG_Format for `wire`, which on a JTAG connection starts framing at once."""
-    return bytes([ID_JTAG_FORMAT, JTAG_FORMAT[wire]])
+def cjtag_enter(wire: str, idle: int = 0) -> bytes:
+    """From a JTAG connection to framing in `wire`, as one DAP_ExecuteCommands: DAP_JTAG_IdleClock
+    `idle`, DAP_JTAG_Format, then DAP_Connect(3), which keeps TCK's level and lets TMSC go."""
+    return bytes([ID_EXECUTE_COMMANDS, 3, ID_JTAG_IDLE_CLOCK, idle, ID_JTAG_FORMAT, JTAG_FORMAT[wire], ID_CONNECT, 3])
 
 
 def u32(v: int) -> bytes:
@@ -1482,7 +1494,8 @@ def u32(v: int) -> bytes:
 ID_CONNECT, ID_TRANSFER_CONFIG, ID_TRANSFER, ID_TRANSFER_BLOCK = 0x02, 0x04, 0x05, 0x06
 ID_SWJ_CLOCK, ID_SWJ_SEQUENCE, ID_SWD_CONFIGURE = 0x11, 0x12, 0x13
 ID_JTAG_SEQUENCE, ID_JTAG_CONFIGURE, ID_SWD_SEQUENCE = 0x14, 0x15, 0x1D
-ID_JTAG_FORMAT, ID_JTAG_ESCAPE = 0x95, 0x96
+ID_JTAG_FORMAT, ID_JTAG_ESCAPE, ID_JTAG_IDLE_CLOCK = 0x95, 0x96, 0x97
+ID_EXECUTE_COMMANDS = 0x7F
 
 AP_DRW_READ, AP_DRW_WRITE = 0x0F, 0x0D
 

@@ -381,9 +381,9 @@ def check_nreset(c: Checker, elf: str) -> None:
         ("DAP_SWJ_Pins nRESET high", pins(0x80), None, "let go"),
         ("DAP_Connect(2)", bytes([0x02, 2]), bytes([0x02, 2]), "let go"),
         ("DAP_Disconnect", bytes([0x03]), bytes([0x03, 0]), "let go"),
-        ("vendor 0x95 OScan1, disconnected", bytes([0x95, 1]), bytes([0x95, 0]), "let go"),
+        ("vendor 0x95 OScan1, disconnected", bytes([0x95, 9]), bytes([0x95, 0]), "let go"),
         ("DAP_SWJ_Pins nRESET low, disconnected", pins(0x00), None, "low"),
-        ("DAP_Connect(2) into OScan1 with nRESET held", bytes([0x02, 2]), bytes([0x02, 2]), "low"),
+        ("DAP_Connect(3) with nRESET held", bytes([0x02, 3]), bytes([0x02, 3]), "low"),
         ("DAP_Disconnect with nRESET held", bytes([0x03]), bytes([0x03, 0]), "let go"),
     )
     for name, request, want_reply, want in steps:
@@ -392,11 +392,10 @@ def check_nreset(c: Checker, elf: str) -> None:
         if want_reply is not None:
             c.check(reply == want_reply, f"{name} answered {reply.hex()}, wanted {want_reply.hex()}")
         c.check(line() == want, f"nRESET {line()} after {name}, wanted {want}")
-        if name.startswith("DAP_Connect(2) into OScan1"):
+        if name.startswith("DAP_Connect(3)"):
             step[0] = "vendor 0x82"
             framing = bool(probe.command(bytes([0x82]))[7] & CAP_FRAMING)
-    c.check(framing is True, "DAP_Connect(2) after Format 1 did not start OScan1 framing, so the cJTAG connect "
-            "was not the one checked")
+    c.check(framing is True, "DAP_Connect(3) did not start framing, so the cJTAG connect was not the one checked")
     c.check(not driven, "the probe drove nRESET: " + "; ".join(driven))
     c.note(f"nRESET: open-drain through {len(steps)} commands, every connect leaving it as the host set it")
 

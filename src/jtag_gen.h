@@ -67,6 +67,7 @@ struct jtag_gen_config {
     uint32_t earliest; // 1: every sample as early as the latency allows and before the fall that ends
                        // its bit, to measure it; scans only
     uint32_t stall;    // see gen_stall; JTAG only, since cJTAG samples precede their window's end
+    uint32_t idle_clock; // TCK's level after a call, 0 or 1: DAP_JTAG_IdleClock
 };
 
 /** The longest stall a build takes. A sample's window past the next fall ends the stall short of
@@ -77,8 +78,9 @@ struct jtag_gen_config {
 /** Clocks `count` JTAG clocks, 1 to JTAG_GEN_FRAMES_MAX, with TMS held at `tms` (0 or 1) and TDI
  * from `tdi`, least significant bit first. Returns TDO the same way.
  *
- * cJTAG: entered and left with TCKC low and TMSC driven, which is what cJTAG_Enter leaves and
- * every frame ends with. JTAG: entered and left with TCK high, as ARM's clocks leave it. */
+ * Entered and left with TCK or TCKC at the idle clock level. cJTAG: a call takes TMSC at its first
+ * fall, after which the target samples nothing until the first store, and left driven at idle level
+ * 0; at 1 the last TDO packet's TMSC stays let go until the next call's first fall. */
 typedef uint32_t (*jtag_gen_scan_fn)(uint32_t tdi, uint32_t count, uint32_t tms);
 
 /** OScan2 and OScan6: `count` frames of one TMS packet each, for clocks outside Shift-DR and Shift-IR,
@@ -115,6 +117,8 @@ bool jtag_gen_build(const struct jtag_gen_config* config, jtag_gen_scan_fn* scan
 
 /** The clock the host last asked for with DAP_SWJ_Clock, in Hz. */
 extern uint32_t jtag_gen_clock_hz;
+/** The idle clock level, 0 or 1: DAP_JTAG_IdleClock's, which src/cjtag.c keeps here. */
+extern uint32_t jtag_gen_idle_clock;
 /** The latency each wire is generated for, indexed by JTAG_GEN_PINS(wire). */
 extern uint32_t jtag_gen_latency[2];
 

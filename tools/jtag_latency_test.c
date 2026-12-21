@@ -47,8 +47,10 @@ static bool edge_reads(const struct target* t, uint32_t period, int32_t first, i
 }
 
 static struct jtag_gen_config config_for(uint32_t wire_, uint32_t period, uint32_t latency) {
-    // A DAP next to TDO with one more TAP behind it, as on a CC13xx.
-    return (struct jtag_gen_config){.wire = wire_, .period = period, .latency = latency, .before = 0U, .after = 1U};
+    // A DAP next to TDO with one more TAP behind it, as on a CC13xx. TCK rests high with JTAG and
+    // low with cJTAG, the idle clock levels each wire has always rested at.
+    return (struct jtag_gen_config){.wire = wire_, .period = period, .latency = latency, .before = 0U, .after = 1U,
+                                    .idle_clock = wire_ == JTAG_GEN_FOUR_WIRE ? 1U : 0U};
 }
 
 static void try_latency(uint32_t period, uint32_t latency, struct latency_try* out, void* context) {
@@ -214,7 +216,8 @@ static void test_stall_connect(void) {
                                                            .before = before,
                                                            .after = 1U,
                                                            .idle = idle,
-                                                           .stall = stall};
+                                                           .stall = stall,
+                                                           .idle_clock = 1U};
                     jtag_gen_scan_fn scan;
                     jtag_gen_xfer_fn read;
                     jtag_gen_xfer_fn write;

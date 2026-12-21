@@ -1,48 +1,58 @@
-cJTAG for ARM's CMSIS-DAP: DAP_JTAG_Format and DAP_JTAG_Escape, with the OScan1, OScan2, OScan5
-and OScan6 scan formats, as proposed on ARM-software/CMSIS-DAP#8. The ARM reference build
-(SWD_CODEGEN and JTAG_CODEGEN off) applies it to a copy of external/CMSIS-DAP's v2.1.2 sources.
+cJTAG for ARM's CMSIS-DAP: DAP_Connect port 3, DAP_JTAG_Format, DAP_JTAG_Escape and DAP_JTAG_IdleClock,
+with the OScan1, OScan2, OScan5 and OScan6 scan formats, as revision 0.4 of the proposal on
+ARM-software/CMSIS-DAP#8 has them. The ARM reference build (GENERATED_WIRE off) applies it to a copy
+of external/CMSIS-DAP's v2.1.2 sources.
 
 Made in the port's repository with:
-  git diff v2.1.2 cjtag -- Firmware/Include/DAP.h Firmware/Source/DAP.c Firmware/Source/JTAG_DP.c
+  git diff v2.1.2 cjtag-rev04 -- Firmware/Include/DAP.h Firmware/Source/DAP.c Firmware/Source/JTAG_DP.c
 
 diff --git a/Firmware/Include/DAP.h b/Firmware/Include/DAP.h
-index f226dd5..dfd1ff6 100644
+index f226dd5..022d5b8 100644
 --- a/Firmware/Include/DAP.h
 +++ b/Firmware/Include/DAP.h
-@@ -56,6 +56,8 @@
+@@ -56,6 +56,9 @@
  #define ID_DAP_JTAG_Sequence            0x14U
  #define ID_DAP_JTAG_Configure           0x15U
  #define ID_DAP_JTAG_IDCODE              0x16U
 +#define ID_DAP_JTAG_Format              0x24U
 +#define ID_DAP_JTAG_Escape              0x25U
++#define ID_DAP_JTAG_IdleClock           0x26U
  #define ID_DAP_SWO_Transport            0x17U
  #define ID_DAP_SWO_Mode                 0x18U
  #define ID_DAP_SWO_Baudrate             0x19U
-@@ -140,6 +142,13 @@
+@@ -124,6 +127,7 @@
+ #define DAP_ID_PRODUCT_FW_VER           9U
+ #define DAP_ID_CAPABILITIES             0xF0U
+ #define DAP_ID_TIMESTAMP_CLOCK          0xF1U
++#define DAP_ID_CJTAG_FORMATS            0xF2U
+ #define DAP_ID_UART_RX_BUFFER_SIZE      0xFBU
+ #define DAP_ID_UART_TX_BUFFER_SIZE      0xFCU
+ #define DAP_ID_SWO_BUFFER_SIZE          0xFDU
+@@ -139,6 +143,13 @@
+ #define DAP_PORT_DISABLED               0U      // Port Disabled (I/O pins in High-Z)
  #define DAP_PORT_SWD                    1U      // SWD Port (SWCLK, SWDIO) + nRESET
  #define DAP_PORT_JTAG                   2U      // JTAG Port (TCK, TMS, TDI, TDO, nTRST) + nRESET
- 
-+// DAP JTAG Scan Format
-+#define DAP_JTAG_FORMAT_JTAG            0U      // Conventional JTAG (TCK, TMS, TDI, TDO)
-+#define DAP_JTAG_FORMAT_OSCAN1          1U      // cJTAG OScan1 (TCKC, TMSC)
-+#define DAP_JTAG_FORMAT_OSCAN2          2U      // cJTAG OScan2
-+#define DAP_JTAG_FORMAT_OSCAN5          5U      // cJTAG OScan5
-+#define DAP_JTAG_FORMAT_OSCAN6          6U      // cJTAG OScan6
++#define DAP_PORT_CJTAG                  3U      // cJTAG Port (TCKC, TMSC) + nRESET
 +
++// DAP cJTAG Scan Format (IEEE 1149.7 SCNFMT)
++#define DAP_JTAG_FORMAT_OSCAN1          0x09U   // OScan1
++#define DAP_JTAG_FORMAT_OSCAN2          0x0AU   // OScan2
++#define DAP_JTAG_FORMAT_OSCAN5          0x0DU   // OScan5
++#define DAP_JTAG_FORMAT_OSCAN6          0x0EU   // OScan6
+ 
  // DAP SWJ Pins
  #define DAP_SWJ_SWCLK_TCK               0       // SWCLK/TCK
- #define DAP_SWJ_SWDIO_TMS               1       // SWDIO/TMS
-@@ -234,7 +243,8 @@
+@@ -234,7 +245,8 @@
  typedef struct {
    uint8_t     debug_port;                       // Debug Port
    uint8_t     fast_clock;                       // Fast Clock Flag
 -  uint8_t     padding[2];
-+  uint8_t     jtag_format;                      // JTAG Scan Format
-+  uint8_t     jtag_select;                      // JTAG Scan Format for the next JTAG connection
++  uint8_t     jtag_format;                      // cJTAG Scan Format
++  uint8_t     jtag_idle;                        // JTAG/cJTAG Idle Clock Level
    uint32_t   clock_delay;                       // Clock Delay
    uint32_t     timestamp;                       // Last captured Timestamp
    struct {                                      // Transfer Configuration
-@@ -282,6 +292,10 @@ extern void     JTAG_WriteAbort (uint32_t data);
+@@ -282,6 +294,10 @@ extern void     JTAG_WriteAbort (uint32_t data);
  extern uint8_t  JTAG_Transfer   (uint32_t request, uint32_t *data);
  extern uint8_t  SWD_Transfer    (uint32_t request, uint32_t *data);
  
@@ -54,20 +64,26 @@ index f226dd5..dfd1ff6 100644
  
  extern uint32_t SWO_Transport      (const uint8_t *request, uint8_t *response);
 diff --git a/Firmware/Source/DAP.c b/Firmware/Source/DAP.c
-index 0e4f319..c70e97d 100644
+index 0e4f319..9fd2149 100644
 --- a/Firmware/Source/DAP.c
 +++ b/Firmware/Source/DAP.c
-@@ -42,6 +42,9 @@
+@@ -42,6 +42,15 @@
  #if (DAP_PACKET_COUNT > 255U)
  #error "Maximum Packet Count is 255!"
  #endif
 +#if ((DAP_CJTAG != 0) && (DAP_JTAG == 0))
 +#error "DAP_CJTAG requires DAP_JTAG!"
 +#endif
++
++#if (DAP_CJTAG != 0)
++// cJTAG Scan Formats (bit n for Format n)
++#define DAP_CJTAG_FORMATS ((1UL << DAP_JTAG_FORMAT_OSCAN1) | (1UL << DAP_JTAG_FORMAT_OSCAN2) | \
++                           (1UL << DAP_JTAG_FORMAT_OSCAN5) | (1UL << DAP_JTAG_FORMAT_OSCAN6))
++#endif
  
  
  // Clock Macros
-@@ -126,7 +129,8 @@ static uint8_t DAP_Info(uint8_t id, uint8_t *info) {
+@@ -126,7 +135,8 @@ static uint8_t DAP_Info(uint8_t id, uint8_t *info) {
                  ((SWO_STREAM != 0U)      ? (1U << 6) : 0U) |
                  ((DAP_UART != 0U)        ? (1U << 7) : 0U);
  
@@ -77,52 +93,81 @@ index 0e4f319..c70e97d 100644
        length = 2U;
        break;
      case DAP_ID_TIMESTAMP_CLOCK:
-@@ -250,6 +254,10 @@ static uint32_t DAP_Connect(const uint8_t *request, uint8_t *response) {
-   switch (port) {
- #if (DAP_SWD != 0)
-     case DAP_PORT_SWD:
-+#if (DAP_CJTAG != 0)
-+      DAP_Data.jtag_format = DAP_JTAG_FORMAT_JTAG;
-+      DAP_Data.jtag_select = DAP_JTAG_FORMAT_JTAG;
-+#endif
-       DAP_Data.debug_port = DAP_PORT_SWD;
-       PORT_SWD_SETUP();
+@@ -138,6 +148,15 @@ static uint8_t DAP_Info(uint8_t id, uint8_t *info) {
+       length = 4U;
+ #endif
        break;
-@@ -257,6 +265,17 @@ static uint32_t DAP_Connect(const uint8_t *request, uint8_t *response) {
++#if (DAP_CJTAG != 0)
++    case DAP_ID_CJTAG_FORMATS:
++      info[0] = (uint8_t)(DAP_CJTAG_FORMATS >>  0);
++      info[1] = (uint8_t)(DAP_CJTAG_FORMATS >>  8);
++      info[2] = (uint8_t)(DAP_CJTAG_FORMATS >> 16);
++      info[3] = (uint8_t)(DAP_CJTAG_FORMATS >> 24);
++      length = 4U;
++      break;
++#endif
+     case DAP_ID_UART_RX_BUFFER_SIZE:
+ #if (DAP_UART != 0)
+       info[0] = (uint8_t)(DAP_UART_RX_BUFFER_SIZE >>  0);
+@@ -256,8 +275,40 @@ static uint32_t DAP_Connect(const uint8_t *request, uint8_t *response) {
+ #endif
  #if (DAP_JTAG != 0)
      case DAP_PORT_JTAG:
-       DAP_Data.debug_port = DAP_PORT_JTAG;
+-      DAP_Data.debug_port = DAP_PORT_JTAG;
 +#if (DAP_CJTAG != 0)
-+      // Scan format selected while disconnected
-+      DAP_Data.jtag_format = DAP_Data.jtag_select;
-+      DAP_Data.jtag_select = DAP_JTAG_FORMAT_JTAG;
-+      if (DAP_Data.jtag_format != DAP_JTAG_FORMAT_JTAG) {
-+        PORT_CJTAG_SETUP();
-+        // Initial frame state
-+        JTAG_Format(DAP_Data.jtag_format);
-+        break;
++      if (DAP_Data.debug_port == DAP_PORT_CJTAG) {
++        // From cJTAG: TCK keeps its level
++        PORT_CJTAG_EXIT();
++      } else {
++        PORT_JTAG_SETUP();
 +      }
-+#endif
++      // TCK at the idle clock level
++      if (DAP_Data.jtag_idle != 0U) {
++        PIN_SWCLK_TCK_SET();
++      } else {
++        PIN_SWCLK_TCK_CLR();
++      }
++#else
        PORT_JTAG_SETUP();
++#endif
++      DAP_Data.debug_port = DAP_PORT_JTAG;
++      break;
++#endif
++#if (DAP_CJTAG != 0)
++    case DAP_PORT_CJTAG:
++      // TCKC at the idle clock level, set before the pin is driven
++      if (DAP_Data.jtag_idle != 0U) {
++        PIN_SWCLK_TCK_SET();
++      } else {
++        PIN_SWCLK_TCK_CLR();
++      }
++      if (DAP_Data.debug_port == DAP_PORT_JTAG) {
++        // From JTAG: TCKC keeps its level
++        PORT_CJTAG_ENTER();
++      } else {
++        PORT_CJTAG_SETUP();
++      }
++      DAP_Data.debug_port = DAP_PORT_CJTAG;
        break;
  #endif
-@@ -275,6 +294,10 @@ static uint32_t DAP_Connect(const uint8_t *request, uint8_t *response) {
+     default:
+@@ -275,6 +326,10 @@ static uint32_t DAP_Connect(const uint8_t *request, uint8_t *response) {
  //   return:   number of bytes in response
  static uint32_t DAP_Disconnect(uint8_t *response) {
  
 +#if (DAP_CJTAG != 0)
-+  DAP_Data.jtag_format = DAP_JTAG_FORMAT_JTAG;
-+  DAP_Data.jtag_select = DAP_JTAG_FORMAT_JTAG;
++  // Default idle clock level for the next connection
++  DAP_Data.jtag_idle = 1U;
 +#endif
    DAP_Data.debug_port = DAP_PORT_DISABLED;
    PORT_OFF();
  
-@@ -442,7 +465,15 @@ static uint32_t DAP_SWJ_Sequence(const uint8_t *request, uint8_t *response) {
+@@ -442,7 +497,15 @@ static uint32_t DAP_SWJ_Sequence(const uint8_t *request, uint8_t *response) {
    }
  
  #if ((DAP_SWD != 0) || (DAP_JTAG != 0))
 +#if (DAP_CJTAG != 0)
-+  if (DAP_Data.jtag_format != DAP_JTAG_FORMAT_JTAG) {
++  if ((DAP_Data.debug_port == DAP_PORT_JTAG) || (DAP_Data.debug_port == DAP_PORT_CJTAG)) {
 +    JTAG_SWJ_Sequence(count, request);
 +  } else {
 +    SWJ_Sequence(count, request);
@@ -133,7 +178,19 @@ index 0e4f319..c70e97d 100644
    *response = DAP_OK;
  #else
    *response = DAP_ERROR;
-@@ -654,6 +685,63 @@ id_error:
+@@ -622,7 +685,11 @@ static uint32_t DAP_JTAG_IDCode(const uint8_t *request, uint8_t *response) {
+ #if (DAP_JTAG != 0)
+   uint32_t data;
+ 
++#if (DAP_CJTAG != 0)
++  if ((DAP_Data.debug_port != DAP_PORT_JTAG) && (DAP_Data.debug_port != DAP_PORT_CJTAG)) {
++#else
+   if (DAP_Data.debug_port != DAP_PORT_JTAG) {
++#endif
+     goto id_error;
+   }
+ 
+@@ -654,6 +721,81 @@ id_error:
  }
  
  
@@ -149,19 +206,13 @@ index 0e4f319..c70e97d 100644
 +
 +  format = *request;
 +
-+  if ((DAP_Data.debug_port == DAP_PORT_SWD) ||
-+      ((format > DAP_JTAG_FORMAT_OSCAN2) && (format != DAP_JTAG_FORMAT_OSCAN5) &&
-+       (format != DAP_JTAG_FORMAT_OSCAN6))) {
++  if ((format >= 32U) || ((DAP_CJTAG_FORMATS & (1UL << format)) == 0U)) {
 +    *response = DAP_ERROR;
 +    return ((1U << 16) | 1U);
 +  }
 +
-+  if (DAP_Data.debug_port == DAP_PORT_JTAG) {
-+    JTAG_Format(format);
-+  } else {
-+    // Scan format for next DAP_Connect
-+    DAP_Data.jtag_select = (uint8_t)format;
-+  }
++  // Scan format for port 3, from Run-Test/Idle
++  JTAG_Format(format);
 +
 +  *response = DAP_OK;
 +  return ((1U << 16) | 1U);
@@ -180,7 +231,8 @@ index 0e4f319..c70e97d 100644
 +  count = *(request+0);
 +  level = *(request+1);
 +
-+  if ((DAP_Data.debug_port != DAP_PORT_JTAG) || (count < 2U) || (level > 1U)) {
++  if (((DAP_Data.debug_port != DAP_PORT_JTAG) && (DAP_Data.debug_port != DAP_PORT_CJTAG)) ||
++      (count < 2U) || (level > 1U)) {
 +    *response = DAP_ERROR;
 +    return ((2U << 16) | 1U);
 +  }
@@ -191,13 +243,66 @@ index 0e4f319..c70e97d 100644
 +  return ((2U << 16) | 1U);
 +}
 +
++
++// Process JTAG Idle Clock command and prepare response
++//   request:  pointer to request data
++//   response: pointer to response data
++//   return:   number of bytes in response (lower 16 bits)
++//             number of bytes in request (upper 16 bits)
++static uint32_t DAP_JTAG_IdleClock(const uint8_t *request, uint8_t *response) {
++  uint32_t level;
++
++  level = *request;
++
++  if (level > 1U) {
++    *response = DAP_ERROR;
++    return ((1U << 16) | 1U);
++  }
++
++  // TCK/TCKC level after JTAG and cJTAG signaling, and at DAP_Connect
++  DAP_Data.jtag_idle = (uint8_t)level;
++
++  *response = DAP_OK;
++  return ((1U << 16) | 1U);
++}
++
 +#endif
 +
 +
  // Process Transfer Configure command and prepare response
  //   request:  pointer to request data
  //   response: pointer to response data
-@@ -1700,6 +1788,14 @@ uint32_t DAP_ProcessCommand(const uint8_t *request, uint8_t *response) {
+@@ -1274,6 +1416,9 @@ static uint32_t DAP_Transfer(const uint8_t *request, uint8_t *response) {
+       break;
+ #endif
+ #if (DAP_JTAG != 0)
++#if (DAP_CJTAG != 0)
++    case DAP_PORT_CJTAG:
++#endif
+     case DAP_PORT_JTAG:
+       num = DAP_JTAG_Transfer(request, response);
+       break;
+@@ -1514,6 +1659,9 @@ static uint32_t DAP_TransferBlock(const uint8_t *request, uint8_t *response) {
+       break;
+ #endif
+ #if (DAP_JTAG != 0)
++#if (DAP_CJTAG != 0)
++    case DAP_PORT_CJTAG:
++#endif
+     case DAP_PORT_JTAG:
+       num = DAP_JTAG_TransferBlock(request, response);
+       break;
+@@ -1609,6 +1757,9 @@ static uint32_t DAP_WriteAbort(const uint8_t *request, uint8_t *response) {
+       break;
+ #endif
+ #if (DAP_JTAG != 0)
++#if (DAP_CJTAG != 0)
++    case DAP_PORT_CJTAG:
++#endif
+     case DAP_PORT_JTAG:
+       num = DAP_JTAG_WriteAbort(request, response);
+       break;
+@@ -1700,6 +1851,17 @@ uint32_t DAP_ProcessCommand(const uint8_t *request, uint8_t *response) {
      case ID_DAP_JTAG_IDCODE:
        num = DAP_JTAG_IDCode(request, response);
        break;
@@ -208,23 +313,26 @@ index 0e4f319..c70e97d 100644
 +    case ID_DAP_JTAG_Escape:
 +      num = DAP_JTAG_Escape(request, response);
 +      break;
++    case ID_DAP_JTAG_IdleClock:
++      num = DAP_JTAG_IdleClock(request, response);
++      break;
 +#endif
  
      case ID_DAP_TransferConfigure:
        num = DAP_TransferConfigure(request, response);
-@@ -1808,6 +1904,10 @@ void DAP_Setup(void) {
+@@ -1808,6 +1970,10 @@ void DAP_Setup(void) {
  #if (DAP_JTAG != 0)
    DAP_Data.jtag_dev.count = 0U;
  #endif
 +#if (DAP_CJTAG != 0)
-+  DAP_Data.jtag_format = DAP_JTAG_FORMAT_JTAG;
-+  DAP_Data.jtag_select = DAP_JTAG_FORMAT_JTAG;
++  DAP_Data.jtag_format = DAP_JTAG_FORMAT_OSCAN1;
++  DAP_Data.jtag_idle   = 1U;
 +#endif
  
    // Sets DAP_Data.fast_clock and DAP_Data.clock_delay.
    Set_Clock_Delay(DAP_DEFAULT_SWJ_CLOCK);
 diff --git a/Firmware/Source/JTAG_DP.c b/Firmware/Source/JTAG_DP.c
-index 24b1f3f..ba00c57 100644
+index 24b1f3f..b4f6ed6 100644
 --- a/Firmware/Source/JTAG_DP.c
 +++ b/Firmware/Source/JTAG_DP.c
 @@ -75,37 +75,39 @@
@@ -298,7 +406,7 @@ index 24b1f3f..ba00c57 100644
  }
  
  
-@@ -264,81 +266,417 @@ JTAG_TransferFunction(Slow)
+@@ -264,81 +266,486 @@ JTAG_TransferFunction(Slow)
  
  // JTAG Read IDCODE register
  //   return: value read
@@ -339,7 +447,12 @@ index 24b1f3f..ba00c57 100644
 +  return (val);                                                                 \
 +}
 +
-+
+ 
+-  PIN_TMS_SET();
+-  JTAG_CYCLE_TCK();                         /* Select-DR-Scan */
+-  PIN_TMS_CLR();
+-  JTAG_CYCLE_TCK();                         /* Capture-DR */
+-  JTAG_CYCLE_TCK();                         /* Shift-DR */
 +// JTAG Write ABORT register
 +//   data:   value to write
 +//   return: none
@@ -392,21 +505,60 @@ index 24b1f3f..ba00c57 100644
 +
 +
 +#if (DAP_CJTAG != 0)
-+
+ 
+-  for (n = DAP_Data.jtag_dev.index; n; n--) {
+-    JTAG_CYCLE_TCK();                       /* Bypass before data */
 +// cJTAG (IEEE 1149.7) scan formats on TCKC (SWCLK/TCK) and TMSC (SWDIO/TMS).
-+// After a falling edge that ends a bit the probe drives, TMSC changes a quarter
-+// TCKC period later: hold time for a target sampling on the falling edge, setup
-+// time for the rising edge.
++// Every bit starts with the falling edge of TCKC. TMSC changes a quarter TCKC
++// period after it: hold time for a target sampling on the falling edge, setup
++// time for the rising edge. After the last bit TCKC rests at the idle clock
++// level (DAP_JTAG_IdleClock).
 +
 +// Quarter TCKC period (at least)
 +#define CJTAG_QUARTER_DELAY() PIN_DELAY_SLOW((DAP_Data.clock_delay / 2U) + 1U)
 +
++// Half TCKC period (at least)
++#define CJTAG_HALF_DELAY()    PIN_DELAY_SLOW(DAP_Data.clock_delay + 1U)
++
 +// TCKC period (at least)
 +#define CJTAG_PERIOD_DELAY()  PIN_DELAY_SLOW((DAP_Data.clock_delay * 2U) + 2U)
++
++// Bit driven by the probe: TMSC set and driven while TCKC is low
++#define CJTAG_BIT_OUT(bit)              \
++  PIN_TCK_CLR();                        \
++  CJTAG_QUARTER_DELAY();                \
++  PIN_SWDIO_OUT(bit);                   \
++  PIN_SWDIO_OUT_ENABLE();               \
++  CJTAG_QUARTER_DELAY();                \
++  PIN_TCK_SET();                        \
++  PIN_DELAY()
++
++// Bit driven by the probe before one driven by the target: TMSC released
++// before the rising edge (14.2.3)
++#define CJTAG_BIT_OUT_RELEASE(bit)      \
++  PIN_TCK_CLR();                        \
++  CJTAG_QUARTER_DELAY();                \
++  PIN_SWDIO_OUT(bit);                   \
++  PIN_SWDIO_OUT_ENABLE();               \
++  CJTAG_QUARTER_DELAY();                \
++  PIN_SWDIO_OUT_DISABLE();              \
++  PIN_TCK_SET();                        \
++  PIN_DELAY()
++
++// Bit driven by the target: TMSC sampled before the rising edge
++#define CJTAG_BIT_IN(bit)               \
++  PIN_TCK_CLR();                        \
++  PIN_DELAY();                          \
++  bit = PIN_SWDIO_IN();                 \
++  PIN_TCK_SET();                        \
++  PIN_DELAY()
 +
 +// Frame State
 +static uint32_t FrameTMS = 1U;              /* TMS of next frame */
 +static uint32_t FrameTDI = 1U;              /* TDI of next frame */
++
++// Raw bit on the JTAG port waiting for its falling edge (idle clock high)
++static uint8_t  RawBitPending = 0U;
 +
 +
 +// Generate OScan1 Frame: nTDI, TMS and TDO packets
@@ -416,36 +568,14 @@ index 24b1f3f..ba00c57 100644
 +static uint32_t OScan1_Frame (uint32_t tms, uint32_t tdi) {
 +  uint32_t tdo;
 +
-+  PIN_SWDIO_OUT((tdi & 1U) ^ 1U);           // nTDI
-+  PIN_DELAY();
-+  PIN_TCK_SET();
-+  PIN_DELAY();
-+  PIN_TCK_CLR();
-+  CJTAG_QUARTER_DELAY();
-+  PIN_SWDIO_OUT(tms & 1U);                  // TMS
-+  CJTAG_QUARTER_DELAY();
-+  PIN_SWDIO_OUT_DISABLE();                  // Release TMSC (14.2.3)
-+  PIN_TCK_SET();
-+  PIN_DELAY();
-+  PIN_TCK_CLR();                            // TDO
-+  PIN_DELAY();
-+  tdo = PIN_SWDIO_IN();
-+  PIN_TCK_SET();
-+  PIN_DELAY();
-+  PIN_TCK_CLR();
-+  PIN_SWDIO_OUT_ENABLE();
++  CJTAG_BIT_OUT((tdi & 1U) ^ 1U);           // nTDI
++  CJTAG_BIT_OUT_RELEASE(tms & 1U);          // TMS
++  CJTAG_BIT_IN(tdo);                        // TDO
 +
 +  return (tdo);
 +}
- 
--  PIN_TMS_SET();
--  JTAG_CYCLE_TCK();                         /* Select-DR-Scan */
--  PIN_TMS_CLR();
--  JTAG_CYCLE_TCK();                         /* Capture-DR */
--  JTAG_CYCLE_TCK();                         /* Shift-DR */
- 
--  for (n = DAP_Data.jtag_dev.index; n; n--) {
--    JTAG_CYCLE_TCK();                       /* Bypass before data */
++
++
 +// TAP Controller States (IEEE 1149.1)
 +#define CJTAG_TAP_RESET       0U
 +#define CJTAG_TAP_IDLE        1U
@@ -507,16 +637,10 @@ index 24b1f3f..ba00c57 100644
 +  TapState = TapNext[state][tms & 1U];
 +  TapShift = (uint8_t)shift;
 +
-+  // Hold time after previous frame
-+  CJTAG_QUARTER_DELAY();
 +  if ((shift == 0U) &&
 +      ((format == DAP_JTAG_FORMAT_OSCAN2) || (format == DAP_JTAG_FORMAT_OSCAN6))) {
 +    // TMS packet
-+    PIN_SWDIO_OUT(tms & 1U);
-+    CJTAG_QUARTER_DELAY();
-+    PIN_TCK_SET();
-+    PIN_DELAY();
-+    PIN_TCK_CLR();
++    CJTAG_BIT_OUT(tms & 1U);
 +    return (1U);
 +  }
 +  if ((shift == 0U) ||
@@ -524,14 +648,12 @@ index 24b1f3f..ba00c57 100644
 +    return (OScan1_Frame(tms, tdi));
    }
  
--  val = 0U;
--  for (n = 31U; n; n--) {
--    JTAG_CYCLE_TDO(bit);                    /* Get D0..D30 */
--    val  |= bit << 31;
--    val >>= 1;
 +  // nTDI packet, with TMS=1 as EOT escape (two TMSC edges while TCKC is high)
++  PIN_TCK_CLR();
++  CJTAG_QUARTER_DELAY();
 +  PIN_SWDIO_OUT((tdi & 1U) ^ 1U);
-+  PIN_DELAY();
++  PIN_SWDIO_OUT_ENABLE();
++  CJTAG_QUARTER_DELAY();
 +  if (((tms & 1U) == 0U) && (pad == 0U)) {
 +    PIN_SWDIO_OUT_DISABLE();                // Release TMSC (14.2.3)
 +  }
@@ -558,30 +680,14 @@ index 24b1f3f..ba00c57 100644
 +    PIN_SWDIO_OUT_DISABLE();
 +    PIN_TCK_SET();
 +    PIN_DELAY();
-   }
--  PIN_TMS_SET();
--  JTAG_CYCLE_TDO(bit);                      /* Get D31 & Exit1-DR */
--  val |= bit << 31;
- 
--  JTAG_CYCLE_TCK();                         /* Update-DR */
--  PIN_TMS_CLR();
--  JTAG_CYCLE_TCK();                         /* Idle */
-+  // TDO packet
-+  PIN_TCK_CLR();
-+  PIN_DELAY();
-+  tdo = PIN_SWDIO_IN();
-+  PIN_TCK_SET();
-+  PIN_DELAY();
-+  PIN_TCK_CLR();
-+  PIN_SWDIO_OUT_ENABLE();
- 
--  return (val);
++  }
++
++  CJTAG_BIT_IN(tdo);                        // TDO
++
 +  return (tdo);
- }
- 
- 
--// JTAG Write ABORT register
--//   data:   value to write
++}
++
++
 +// JTAG functions with cJTAG frames: TMS and TDI are held for the next frame
 +#undef  PIN_TMS_SET
 +#undef  PIN_TMS_CLR
@@ -626,93 +732,150 @@ index 24b1f3f..ba00c57 100644
 +#define PIN_TMS_CLR PIN_SWDIO_TMS_CLR
 +
 +
-+// Select JTAG Scan Format
++// Select cJTAG Scan Format for port 3
 +//   format: DAP_JTAG_FORMAT_xxx
- //   return: none
--void JTAG_WriteAbort (uint32_t data) {
++//   return: none
 +void JTAG_Format (uint32_t format) {
-+  if (format != DAP_Data.jtag_format) {
-+    if (format == DAP_JTAG_FORMAT_JTAG) {
-+      PORT_CJTAG_EXIT();
-+    } else if (DAP_Data.jtag_format == DAP_JTAG_FORMAT_JTAG) {
-+      PORT_CJTAG_ENTER();
-+    }
-+    DAP_Data.jtag_format = (uint8_t)format;
-+  }
-+  // Initial TMS, TDI and TAP state
++  DAP_Data.jtag_format = (uint8_t)format;
++  // Initial TMS, TDI and TAP state: Run-Test/Idle, after a frame outside Shift
 +  FrameTMS = 1U;
 +  FrameTDI = 1U;
 +  TapState = CJTAG_TAP_IDLE;
++  TapShift = 0U;
 +}
 +
 +
-+// Generate SWJ Sequence on TMSC: TMSC changes while TCKC is low
++// Generate SWJ Sequence on the JTAG or cJTAG port: TMS changes while TCK is low
 +//   count:  sequence bit count
 +//   data:   pointer to sequence bit data
 +//   return: none
 +void JTAG_SWJ_Sequence (uint32_t count, const uint8_t *data) {
 +  uint32_t val;
-   uint32_t n;
- 
--  PIN_TMS_SET();
--  JTAG_CYCLE_TCK();                         /* Select-DR-Scan */
--  PIN_TMS_CLR();
--  JTAG_CYCLE_TCK();                         /* Capture-DR */
--  JTAG_CYCLE_TCK();                         /* Shift-DR */
-+  val = 0U;
++  uint32_t n;
++
+   val = 0U;
+-  for (n = 31U; n; n--) {
+-    JTAG_CYCLE_TDO(bit);                    /* Get D0..D30 */
+-    val  |= bit << 31;
 +  n = 0U;
 +  while (count--) {
 +    if (n == 0U) {
 +      val = *data++;
 +      n = 8U;
 +    }
-+    CJTAG_QUARTER_DELAY();
-+    PIN_SWDIO_OUT(val & 1U);
-+    CJTAG_QUARTER_DELAY();
++    PIN_TCK_CLR();
++    if (DAP_Data.debug_port == DAP_PORT_CJTAG) {
++      CJTAG_QUARTER_DELAY();
++      PIN_SWDIO_OUT(val & 1U);
++      PIN_SWDIO_OUT_ENABLE();
++      CJTAG_QUARTER_DELAY();
++    } else {
++      if (val & 1U) {
++        PIN_TMS_SET();
++      } else {
++        PIN_TMS_CLR();
++      }
++      PIN_DELAY();
++    }
 +    PIN_TCK_SET();
 +    PIN_DELAY();
-+    PIN_TCK_CLR();
-+    val >>= 1;
+     val >>= 1;
 +    n--;
+   }
+-  PIN_TMS_SET();
+-  JTAG_CYCLE_TDO(bit);                      /* Get D31 & Exit1-DR */
+-  val |= bit << 31;
++  if (DAP_Data.jtag_idle == 0U) {
++    PIN_TCK_CLR();
++  } else if (DAP_Data.debug_port == DAP_PORT_JTAG) {
++    RawBitPending = 1U;
 +  }
-+  CJTAG_QUARTER_DELAY();
 +}
-+
  
--  for (n = DAP_Data.jtag_dev.index; n; n--) {
--    JTAG_CYCLE_TCK();                       /* Bypass before data */
+-  JTAG_CYCLE_TCK();                         /* Update-DR */
+-  PIN_TMS_CLR();
+-  JTAG_CYCLE_TCK();                         /* Idle */
+ 
+-  return (val);
 +// Generate cJTAG Escape: TMSC edges while TCKC is high (IEEE 1149.7 clause 10)
 +//   count:  number of TMSC edges
 +//   level:  TMSC level before first edge
 +//   return: none
 +void JTAG_Escape (uint32_t count, uint32_t level) {
-+  PIN_TCK_CLR();
-+  CJTAG_QUARTER_DELAY();
 +  level &= 1U;
-+  PIN_SWDIO_OUT(level);
-+  PIN_SWDIO_OUT_ENABLE();
-+  CJTAG_QUARTER_DELAY();
-+  PIN_TCK_SET();
++  if (count >= 8U) {
++    // Reset escape: TMSC released before the falling edge, so that the
++    // target lets go of it during the following TCKC period
++    PIN_SWDIO_OUT_DISABLE();
++    PIN_TCK_CLR();
++    CJTAG_HALF_DELAY();
++    PIN_TCK_SET();
++    CJTAG_PERIOD_DELAY();
++    PIN_SWDIO_OUT(level);
++    PIN_SWDIO_OUT_ENABLE();
++  } else {
++    PIN_TCK_CLR();
++    CJTAG_QUARTER_DELAY();
++    PIN_SWDIO_OUT(level);
++    PIN_SWDIO_OUT_ENABLE();
++    CJTAG_HALF_DELAY();
++    PIN_TCK_SET();
++  }
 +  // Edges and fall one TCKC period apart
 +  while (count--) {
 +    CJTAG_PERIOD_DELAY();
 +    level ^= 1U;
 +    PIN_SWDIO_OUT(level);
-   }
++  }
 +  CJTAG_PERIOD_DELAY();
 +  PIN_TCK_CLR();
-+  CJTAG_QUARTER_DELAY();
++  RawBitPending = 0U;
+ }
+ 
+ 
+-// JTAG Write ABORT register
+-//   data:   value to write
++// Prepare JTAG port output: complete a raw bit before its TMS is overwritten
+ //   return: none
+-void JTAG_WriteAbort (uint32_t data) {
+-  uint32_t n;
++static void JTAG_Enter (void) {
++  if (RawBitPending != 0U) {
++    RawBitPending = 0U;
++    PIN_TCK_CLR();
++  }
 +}
+ 
+-  PIN_TMS_SET();
+-  JTAG_CYCLE_TCK();                         /* Select-DR-Scan */
+-  PIN_TMS_CLR();
+-  JTAG_CYCLE_TCK();                         /* Capture-DR */
+-  JTAG_CYCLE_TCK();                         /* Shift-DR */
+ 
+-  for (n = DAP_Data.jtag_dev.index; n; n--) {
+-    JTAG_CYCLE_TCK();                       /* Bypass before data */
++// Leave TCK/TCKC at the idle clock level
++//   return: none
++static void JTAG_Idle (void) {
++  if (DAP_Data.jtag_idle == 0U) {
++    PIN_TCK_CLR();
+   }
++}
++
++#else
  
 -  PIN_TDI_OUT(0U);
 -  JTAG_CYCLE_TCK();                         /* Set RnW=0 (Write) */
 -  JTAG_CYCLE_TCK();                         /* Set A2=0 */
 -  JTAG_CYCLE_TCK();                         /* Set A3=0 */
-+#endif  /* (DAP_CJTAG != 0) */
++#define JTAG_Enter()
++#define JTAG_Idle()
  
 -  for (n = 31U; n; n--) {
 -    JTAG_CYCLE_TDI(data);                   /* Set D0..D30 */
 -    data >>= 1;
++#endif  /* (DAP_CJTAG != 0) */
++
 +
 +// Generate JTAG Sequence
 +//   info:   sequence information
@@ -721,8 +884,9 @@ index 24b1f3f..ba00c57 100644
 +//   return: none
 +void JTAG_Sequence (uint32_t info, const uint8_t *tdi, uint8_t *tdo) {
 +#if (DAP_CJTAG != 0)
-+  if (DAP_Data.jtag_format != DAP_JTAG_FORMAT_JTAG) {
++  if (DAP_Data.debug_port == DAP_PORT_CJTAG) {
 +    JTAG_SequenceOScan(info, tdi, tdo);
++    JTAG_Idle();
 +    return;
    }
 -  n = DAP_Data.jtag_dev.count - DAP_Data.jtag_dev.index - 1U;
@@ -737,19 +901,28 @@ index 24b1f3f..ba00c57 100644
 -    PIN_TMS_SET();
 -    JTAG_CYCLE_TDI(data);                   /* Set D31 & Exit1-DR */
 +#endif
++  JTAG_Enter();
 +  JTAG_SequenceSlow(info, tdi, tdo);
++  JTAG_Idle();
 +}
 +
 +
 +// JTAG Read IDCODE register
 +//   return: value read
 +uint32_t JTAG_ReadIDCode (void) {
++  uint32_t data;
++
 +#if (DAP_CJTAG != 0)
-+  if (DAP_Data.jtag_format != DAP_JTAG_FORMAT_JTAG) {
-+    return (JTAG_ReadIDCodeOScan());
++  if (DAP_Data.debug_port == DAP_PORT_CJTAG) {
++    data = JTAG_ReadIDCodeOScan();
++    JTAG_Idle();
++    return (data);
    }
 +#endif
-+  return (JTAG_ReadIDCodeSlow());
++  JTAG_Enter();
++  data = JTAG_ReadIDCodeSlow();
++  JTAG_Idle();
++  return (data);
 +}
 +
  
@@ -762,37 +935,62 @@ index 24b1f3f..ba00c57 100644
 +//   return: none
 +void JTAG_WriteAbort (uint32_t data) {
 +#if (DAP_CJTAG != 0)
-+  if (DAP_Data.jtag_format != DAP_JTAG_FORMAT_JTAG) {
++  if (DAP_Data.debug_port == DAP_PORT_CJTAG) {
 +    JTAG_WriteAbortOScan(data);
++    JTAG_Idle();
 +    return;
 +  }
 +#endif
++  JTAG_Enter();
 +  JTAG_WriteAbortSlow(data);
++  JTAG_Idle();
  }
  
  
-@@ -346,6 +684,12 @@ void JTAG_WriteAbort (uint32_t data) {
+@@ -346,11 +753,20 @@ void JTAG_WriteAbort (uint32_t data) {
  //   ir:     IR value
  //   return: none
  void JTAG_IR (uint32_t ir) {
 +#if (DAP_CJTAG != 0)
-+  if (DAP_Data.jtag_format != DAP_JTAG_FORMAT_JTAG) {
++  if (DAP_Data.debug_port == DAP_PORT_CJTAG) {
 +    JTAG_IR_OScan(ir);
++    JTAG_Idle();
 +    return;
 +  }
 +#endif
++  JTAG_Enter();
    if (DAP_Data.fast_clock) {
      JTAG_IR_Fast(ir);
    } else {
-@@ -359,6 +703,11 @@ void JTAG_IR (uint32_t ir) {
+     JTAG_IR_Slow(ir);
+   }
++  JTAG_Idle();
+ }
+ 
+ 
+@@ -359,11 +775,23 @@ void JTAG_IR (uint32_t ir) {
  //   data:    DATA[31:0]
  //   return:  ACK[2:0]
  uint8_t  JTAG_Transfer(uint32_t request, uint32_t *data) {
++  uint8_t ack;
++
 +#if (DAP_CJTAG != 0)
-+  if (DAP_Data.jtag_format != DAP_JTAG_FORMAT_JTAG) {
-+    return JTAG_TransferOScan(request, data);
++  if (DAP_Data.debug_port == DAP_PORT_CJTAG) {
++    ack = JTAG_TransferOScan(request, data);
++    JTAG_Idle();
++    return (ack);
 +  }
 +#endif
++  JTAG_Enter();
    if (DAP_Data.fast_clock) {
-     return JTAG_TransferFast(request, data);
+-    return JTAG_TransferFast(request, data);
++    ack = JTAG_TransferFast(request, data);
    } else {
+-    return JTAG_TransferSlow(request, data);
++    ack = JTAG_TransferSlow(request, data);
+   }
++  JTAG_Idle();
++  return (ack);
+ }
+ 
+ 

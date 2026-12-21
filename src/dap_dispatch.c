@@ -49,42 +49,47 @@ extern uint32_t arm_DAP_ProcessCommand(const uint8_t* request, uint8_t* response
 /** ARM's processing, for every command not routed here. Out of line and in flash: inlined into
  *  the SRAM dispatch below it would take all of DAP.c into SRAM with it.
  *
- * The wire changes only here, in DAP_Connect, DAP_Disconnect and vendor 0x95 (DAP_JTAG_Format), so
- * this is where the FUNC LED learns it. In a product image, DAP_Connect(2) with an OScan format
- * selected is Verge's: ARM's handler would drive TDI and leave TCK high. The ARM reference build's
- * port connects into the format itself. */
+ * The wire changes only here, in DAP_Connect and DAP_Disconnect, so this is where the FUNC LED
+ * learns it. In a product image DAP_Connect(2) and (3) are Verge's: ARM's handler knows no port 3,
+ * and raises TCK whatever the idle clock level. The ARM reference build's port handles both. */
 __attribute__((noinline)) static uint32_t arm_command(const uint8_t* request, uint8_t* response) {
+    const bool connect = *request == ID_DAP_Connect;
+    uint32_t result;
 #ifdef GENERATED_WIRE
     swd_sweep_watch(request);
     jtag_sweep_watch(request);
-#endif
-    const bool connect = *request == ID_DAP_Connect;
     const uint32_t port = (connect && (request[1] == DAP_PORT_AUTODETECT)) ? DAP_DEFAULT_PORT : request[1];
-    // Arm's DAP_Connect refuses any other port and changes nothing, so cJTAG's state stays too.
-    const bool connecting = connect && ((port == DAP_PORT_SWD) || (port == DAP_PORT_JTAG));
-    // The pins are about to be set up again or let go: stop framing first. A connection uses up the
-    // selection, and a disconnect clears it.
-    uint32_t selection = CJTAG_SELECT_JTAG;
-    if (connecting) {
-        cJTAG_Deactivate();
-        selection = cJTAG_Take();
-    } else if (*request == ID_DAP_Disconnect) {
-        cJTAG_Disconnect();
-    }
-    uint32_t result;
-    if (connecting && (port == DAP_PORT_JTAG) && (selection != CJTAG_SELECT_JTAG)) {
-        cJTAG_Connect(selection);
+    if (connect && ((port == DAP_PORT_JTAG) || ((port == CJTAG_PORT) && (board_kind != BOARD_KIND_ON_BOARD)))) {
+        cJTAG_Connect(port);
         response[0] = ID_DAP_Connect;
-        response[1] = DAP_PORT_JTAG;
+        response[1] = (uint8_t)port;
+        result = (2U << 16) | 2U;
+    } else {
+        // ARM's DAP_Connect refuses any other port and changes nothing, so cJTAG's state stays too.
+        if (connect && (port == DAP_PORT_SWD)) {
+            cJTAG_Deactivate();
+        } else if (*request == ID_DAP_Disconnect) {
+            cJTAG_Disconnect();
+        }
+        result = arm_DAP_ProcessCommand(request, response);
+    }
+#else
+    if (connect && (request[1] == CJTAG_PORT) && (board_kind == BOARD_KIND_ON_BOARD)) {
+        // The port knows no boards: refused as the product image refuses it.
+        response[0] = ID_DAP_Connect;
+        response[1] = DAP_PORT_DISABLED;
         result = (2U << 16) | 2U;
     } else {
         result = arm_DAP_ProcessCommand(request, response);
     }
-    if (connect || (*request == ID_DAP_Disconnect) || (*request == ID_VENDOR_JTAG_FORMAT)) {
+#endif
+    if (connect || (*request == ID_DAP_Disconnect)) {
         if (DAP_Data.debug_port == DAP_PORT_SWD) {
             led_wire(LED_WIRE_SWD);
+        } else if (cJTAG_Active()) {
+            led_wire(LED_WIRE_CJTAG);
         } else if (DAP_Data.debug_port == DAP_PORT_JTAG) {
-            led_wire(cJTAG_Active() ? LED_WIRE_CJTAG : LED_WIRE_JTAG);
+            led_wire(LED_WIRE_JTAG);
         } else {
             led_wire(LED_WIRE_NONE);
         }
@@ -161,9 +166,9 @@ __attribute__((always_inline)) static inline uint32_t generated_command(const ui
     if (generation_refuses(request)) {
         return refuse(request, response);
     }
-    if ((*request == ID_DAP_SWJ_Sequence) && cJTAG_Active()) {
-        // Raw output in an OScan format: one TCKC period a bit, as ARM's, but TMSC moves only while
-        // TCKC is low, where ARM's moves it with SWCLK still high: on two pins that is an escape edge.
+    if ((*request == ID_DAP_SWJ_Sequence) && (DAP_Data.debug_port == DAP_PORT_JTAG)) {
+        // Raw output on port 2 or 3: one TCK period a bit, as ARM's, but TMS moves only while TCK is
+        // low, where ARM's moves it with SWCLK still high: on cJTAG's pins that is an escape edge.
         const uint32_t count = request[1] != 0U ? request[1] : 256U;
         cJTAG_Clock(count, request + 2);
         response[0] = *request;
@@ -225,6 +230,11 @@ __attribute__((always_inline)) static inline uint32_t generated_command(const ui
 COMMAND_PATH uint32_t DAP_ProcessCommand(const uint8_t* request, uint8_t* response) {
 #ifdef GENERATED_WIRE
     jtag_gen_command = *request;
+    if (cjtag_raw_pending &&
+        ((*request == ID_DAP_JTAG_Sequence) || (*request == ID_DAP_Transfer) || (*request == ID_DAP_TransferBlock) ||
+         (*request == ID_DAP_JTAG_IDCODE) || (*request == ID_DAP_WriteABORT))) {
+        cJTAG_FinishRaw();
+    }
 #endif
     if ((*request == ID_DAP_Delay) && (request[1] == 0U) && (request[2] == 0U)) {
         // ARM's pacing loop decrements before it tests, so a count of zero runs 2^32 times:
@@ -245,7 +255,7 @@ COMMAND_PATH uint32_t DAP_ProcessCommand(const uint8_t* request, uint8_t* respon
         }
     }
     if ((*request == ID_DAP_TransferBlock) &&
-        ((DAP_Data.debug_port == DAP_PORT_SWD) || (DAP_Data.debug_port == DAP_PORT_JTAG))) {
+        ((DAP_Data.debug_port == DAP_PORT_SWD) || cJTAG_Connected())) {
         *response = *request;
         return (1U << 16) + 1U + transfer_block(request + 1, response + 1);
     }

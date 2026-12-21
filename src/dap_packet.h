@@ -309,15 +309,17 @@ static inline dap_packet_plan_t dap_command_lengths(const uint8_t* p, uint32_t l
     case ID_DAP_SWO_ExtendedStatus:
         return dap_swo_extended_status_lengths(p, length);
 #ifdef ARM_CJTAG
-    // The reference build's port answers DAP_JTAG_Format and DAP_JTAG_Escape at the ids proposed to
-    // Arm as well as at 0x95 and 0x96.
+    // The reference build's port answers DAP_JTAG_Format, DAP_JTAG_Escape and DAP_JTAG_IdleClock at
+    // the ids proposed to Arm as well as at 0x95, 0x96 and 0x97.
     case ID_DAP_JTAG_Format:
         return dap_lengths(2U, 2U);
     case ID_DAP_JTAG_Escape:
         return dap_lengths(3U, 2U);
+    case ID_DAP_JTAG_IdleClock:
+        return dap_lengths(2U, 2U);
 #endif
     case ID_VENDOR_CJTAG_INFO:
-        return dap_lengths(1U, 18U + sizeof(FIRMWARE_VERSION) - 1U);
+        return dap_lengths(1U, 22U + sizeof(FIRMWARE_VERSION) - 1U);
     case ID_VENDOR_TARGET:
         return dap_lengths(3U, 7U);
 #ifdef CODE_LAB
@@ -355,6 +357,8 @@ static inline dap_packet_plan_t dap_command_lengths(const uint8_t* p, uint32_t l
         return dap_lengths(2U, 2U);
     case ID_VENDOR_JTAG_ESCAPE:
         return dap_lengths(3U, 2U);
+    case ID_VENDOR_JTAG_IDLE_CLOCK:
+        return dap_lengths(2U, 2U);
     default:
         return dap_lengths(1U, 1U);
     }

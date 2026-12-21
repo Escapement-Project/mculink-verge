@@ -150,10 +150,10 @@ def attach_icepick(probe: dap.Probe, two_pin: bool, scan_format: int = dap.OSCAN
 
 def finish(probe: dap.Probe) -> None:
     """End as probe-rs's power_down does: framed TMS-high clocks to Test-Logic-Reset, which takes a
-    cJTAG target out of OScan1, then framing off."""
+    cJTAG target out of OScan1, then framing off by DAP_Connect(2)."""
     if probe.wire != "swd":
         probe.jtag_sequence([(8, 1, False, 0xFF)])
-        probe.command(bytes([dap.DAP_VENDOR_JTAG_FORMAT, 0]))
+        probe.command(bytes([dap.DAP_CONNECT, 2]))
 
 
 def exec_offsets(probe: dap.Probe, index: int, words: int, limit: int, base: int, stride: int) -> int:

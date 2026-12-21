@@ -67,6 +67,7 @@ void sweep(void) {
     for (unsigned stall = 0; stall <= 2; stall += 2)
     for (unsigned c = 0; c < sizeof chains / sizeof chains[0]; c++)
     for (unsigned wire = 0; wire < JTAG_GEN_WIRES; wire++)
+    for (unsigned rest = 0; rest <= 1; rest++)
     for (unsigned lat = c == 0 ? 1 : JTAG_GEN_LATENCY_DEFAULT; lat <= (c == 0 ? 24 : JTAG_GEN_LATENCY_DEFAULT); lat++)
     for (unsigned p = 3; p <= 44; p++) {
         static const uint32_t far[] = {75, 150, 1500, 150000};
@@ -76,11 +77,12 @@ void sweep(void) {
         DAP_Data.transfer.idle_cycles = chains[c][2];
         jtag_gen_latency[JTAG_GEN_PINS(wire)] = lat;
         gen_stall = stall;
+        jtag_gen_idle_clock = rest;
         jtag_gen_clock_hz = (CPU_CLOCK + period - 1U) / period;
         const bool ok = jtag_gen_ready_transfers(wire);
         const uint32_t h = ok ? fnv((const uint8_t*)JTAG_GEN_BASE, jtag_gen_info.code_bytes) : 2166136261U;
         char* q = line;
-        q = hex(q, 0x4A000000U | (c << 16) | (wire << 12) | (lat << 4) | stall);
+        q = hex(q, 0x4A000000U | (c << 16) | (wire << 12) | (lat << 4) | (rest << 2) | stall);
         *q++ = ' ';
         q = hex(q, jtag_gen_clock_hz);
         *q++ = ' ';

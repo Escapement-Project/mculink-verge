@@ -102,7 +102,10 @@ def held_late(r: cy.Read, stall: int) -> int | None:
 
 
 def run(elf: str, hz: int, latency: int, cpu_hz: int, gen_latency: int = 0, wire: str = "cjtag",
-        stall: int = 0, release_by: int = 3, clock_rules: bool = True) -> dict:
+        stall: int = 0, release_by: int = 3, clock_rules: bool = True, idle: tuple[int, int] = (0, 0)) -> dict:
+    """`idle` is the idle clock level at DAP_Connect, then the one the commands run at: where they
+    differ, DAP_JTAG_IdleClock changes it on the live connection, which moves no pin."""
+    connect_idle, idle = idle
     dr = cy.JTAG_DR_OK | (WORD << 3)
     model = cy.Model(engine=True)
     probe = cy.Machine(elf, cy.Target([]), restart_at=set(), model=model, record_trace=False, record_stats=False)
@@ -111,15 +114,19 @@ def run(elf: str, hz: int, latency: int, cpu_hz: int, gen_latency: int = 0, wire
     # An image from before the stall only has its margins taken.
     if stall and "gen_stall" in probe.sym:
         probe.uc.mem_write(probe.sym["gen_stall"], stall.to_bytes(4, "little"))
+    two_pin = wire in cy.TWO_PIN
+    if not two_pin:
+        probe.command(bytes([cy.ID_JTAG_IDLE_CLOCK, connect_idle]))
     probe.command(bytes([cy.ID_CONNECT, 2]))
     probe.command(bytes([cy.ID_SWJ_CLOCK]) + cy.u32(hz))
     probe.command(bytes([cy.ID_TRANSFER_CONFIG, 0]) + cy.u16(100) + cy.u16(0))
     probe.command(bytes([cy.ID_JTAG_CONFIGURE, 1, 4]))
-    two_pin = wire in cy.TWO_PIN
     if two_pin:
         # Framing on without an activation: the target starts in Run-Test/Idle, framed, which is
         # where a host leaves it after driving the activation itself.
-        probe.command(cy.cjtag_enter(wire))
+        probe.command(cy.cjtag_enter(wire, connect_idle))
+    if idle != connect_idle:
+        probe.command(bytes([cy.ID_JTAG_IDLE_CLOCK, idle]))
     if gen_latency:
         probe.command(bytes([ID_VENDOR_JTAG_GEN, gen_latency if two_pin else 0, 0 if two_pin else gen_latency, 0]))
     tap = cy.RecordingTap(dr, 35)
@@ -132,10 +139,17 @@ def run(elf: str, hz: int, latency: int, cpu_hz: int, gen_latency: int = 0, wire
     probe.target = target
 
     problems: list[str] = []
+
+    def rests(name: str) -> None:
+        """TCK or TCKC ends every command at the idle clock level."""
+        if (probe.level >> cy.PIN_TCK) & 1 != idle:
+            problems.append(f"{name} left TCK at {(probe.level >> cy.PIN_TCK) & 1}, idle level {idle}")
+
     probe.begin()
     scan, lengths = dr_scan(0x5_1234_5678)
     first_rise = len(probe.counts.edge_cycles)
     reply = probe.command(scan)
+    rests("DR scan")
     scan_rises = probe.counts.edge_cycles[first_rise:]
     if reply[:2] != bytes([cy.ID_JTAG_SEQUENCE, 0]):
         problems.append(f"DR scan answered {reply[:2].hex()}")
@@ -145,11 +159,13 @@ def run(elf: str, hz: int, latency: int, cpu_hz: int, gen_latency: int = 0, wire
         problems.append(f"DR scan wrote {tap.updates[-1:]}, wanted 0x512345678")
 
     reply = probe.command(ir_scan(APACC))
+    rests("IR scan")
     if tap.updates[-1:] != [("ir", APACC)]:
         problems.append(f"IR scan wrote {tap.updates[-1:]}, wanted IR 0x{APACC:x}")
 
     # DAP_Transfer: an AP read is posted, so two of them return the word once; then a write.
     reply = probe.command(bytes([cy.ID_TRANSFER, 0, 3, AP_DRW_READ, AP_DRW_READ, AP_DRW_WRITE]) + cy.u32(WRITE_WORD))
+    rests("DAP_Transfer")
     want = bytes([cy.ID_TRANSFER, 3, 1]) + cy.u32(WORD) * 2
     if reply != want:
         problems.append(f"DAP_Transfer replied {reply.hex()}, wanted {want.hex()}")
@@ -158,10 +174,12 @@ def run(elf: str, hz: int, latency: int, cpu_hz: int, gen_latency: int = 0, wire
         problems.append(f"DAP_Transfer write left {writes[-1:]} in the DR")
 
     reply = probe.command(bytes([cy.ID_TRANSFER_BLOCK, 0]) + cy.u16(4) + bytes([AP_DRW_READ]))
+    rests("block read")
     want = bytes([cy.ID_TRANSFER_BLOCK]) + cy.u16(4) + bytes([1]) + cy.u32(WORD) * 4
     if reply != want:
         problems.append(f"block read replied {reply[:12].hex()}..., wanted {want[:12].hex()}...")
     reply = probe.command(bytes([cy.ID_TRANSFER_BLOCK, 0]) + cy.u16(4) + bytes([AP_DRW_WRITE]) + cy.u32(WRITE_WORD) * 4)
+    rests("block write")
     if reply != bytes([cy.ID_TRANSFER_BLOCK]) + cy.u16(4) + bytes([1]):
         problems.append(f"block write replied {reply.hex()}")
     counts = probe.end()
@@ -217,8 +235,10 @@ def run(elf: str, hz: int, latency: int, cpu_hz: int, gen_latency: int = 0, wire
     }
 
 
-ID_JTAG_FORMAT, ID_JTAG_ESCAPE = 0x95, 0x96
+ID_JTAG_ESCAPE = 0x96
 RAW_BITS = [1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 1, 0]
+# Port 3 and port 2, each at both idle clock levels.
+RAW_CASES = ((3, 0), (3, 1), (2, 0), (2, 1))
 
 
 def swj_sequence(bits: list[int]) -> bytes:
@@ -229,21 +249,35 @@ def swj_sequence(bits: list[int]) -> bytes:
 
 
 def run_raw(elf: str, hz: int, cpu_hz: int) -> dict:
-    """Raw output with an OScan format selected, as the cJTAG profile's timing rules ask: raw
-    DAP_SWJ_Sequence sends one TCKC period a bit, its TMSC changes only while TCKC is low, a quarter
-    period after the fall before and a quarter before the rise; DAP_JTAG_Escape makes exactly its
-    edges while TCKC is high, each, and the fall, at least a period after the one before, at any clock
-    and any count up to 255; every command leaves TCKC low."""
+    """Raw output on port 3 and port 2, at both idle clock levels, as revision 0.4 of the cJTAG
+    proposal and Verge's own timing ask. Raw DAP_SWJ_Sequence sends one TCK period a bit, each
+    starting with the fall, and moves TMS only while TCK is low: on port 3 a quarter period after the
+    fall and a quarter before the rise, on port 2 a half period before the rise. It ends at the idle
+    clock level. DAP_JTAG_Escape ends with TCK low, its edges and fall each at least a period after
+    the one before, at any clock and any count up to 255. With 2 to 7 edges TMSC holds the level at
+    least a half period before the rise. With 8 or more the probe lets go of TMSC before the fall,
+    drives the level at least a period after the rise, which may add one edge, and makes the rest."""
+    period = max(-(-cpu_hz // hz), 3)
+    quarter = -(-period // 4)
+    half = -(-period // 2)
+    gap = period
+    problems: list[str] = []
+    for port, idle in RAW_CASES:
+        problems += [f"port {port} idle {idle}: {p}" for p in raw_case(elf, hz, port, idle, period, quarter, half, gap)]
+    return {"period": period, "frame": 0, "margin": None, "problems": problems}
+
+
+def raw_case(elf: str, hz: int, port: int, idle: int, period: int, quarter: int, half: int, gap: int) -> list[str]:
     model = cy.Model(engine=True)
     probe = cy.Machine(elf, cy.Target([]), restart_at=set(), model=model, record_trace=False, record_stats=False)
     if "DAP_Setup" in probe.sym:
         probe.call("DAP_Setup")
     probe.command(bytes([cy.ID_CONNECT, 2]))
     probe.command(bytes([cy.ID_SWJ_CLOCK]) + cy.u32(hz))
-    probe.command(bytes([ID_JTAG_FORMAT, 1]))
-    period = max(-(-cpu_hz // hz), 3)
-    quarter = -(-period // 4)
-    gap = period
+    if port == 3:
+        probe.command(cy.cjtag_enter("cjtag", idle))
+    else:
+        probe.command(bytes([cy.ID_JTAG_IDLE_CLOCK, idle]))
     problems: list[str] = []
     events: list[tuple[int, int, str]] = []
     probe.pin_events = events
@@ -253,6 +287,10 @@ def run_raw(elf: str, hz: int, cpu_hz: int) -> dict:
              ("escape 7", bytes([ID_JTAG_ESCAPE, 7, 0]), (7, 0)), ("escape 10", bytes([ID_JTAG_ESCAPE, 10, 0]), (10, 0)),
              ("escape 255", bytes([ID_JTAG_ESCAPE, 255, 1]), (255, 1)),
              ("sequence after escapes", swj_sequence([1, 1, 0, 1]), [1, 1, 0, 1])]
+    if port == 2:
+        # One JTAG clock with TMS 0 after raw bits ending in 1: where TCK rested high, the raw bit's
+        # fall comes before TMS moves.
+        steps.append(("JTAG after raw", bytes([cy.ID_JTAG_SEQUENCE, 1, 0x01, 0xFF]), None))
     spans = []
     for name, request, what in steps:
         start = len(events)
@@ -262,20 +300,20 @@ def run_raw(elf: str, hz: int, cpu_hz: int) -> dict:
         spans.append((name, what, start, len(events)))
     probe.end()
 
-    # The level each event leaves, and the last fall before it, over the whole stream: the quarter
-    # period holds across commands too, after each fall and before each rise.
-    tck, wire, last_fall, last_move = 0, "1", None, None
+    # The level each event leaves, and the last fall before it, over the whole stream: on port 3 the
+    # quarter period holds across commands too, after each fall and before each rise.
+    tck, wire, last_fall, last_move = idle, "1", None, None
     before: list[tuple[int, str, int | None]] = []
     for cycle, t, w in events:
         before.append((tck, wire, last_fall))
         if w != wire and w != "z" and t == 0:
-            if last_fall is not None and cycle - last_fall < quarter:
+            if port == 3 and last_fall is not None and cycle - last_fall < quarter:
                 problems.append(f"TMSC to {w} at {cycle}, {cycle - last_fall} cycles after a fall, under a "
                                 f"quarter period ({quarter})")
             last_move = cycle
-        if tck == 0 and t == 1 and last_move is not None and cycle - last_move < quarter:
-            problems.append(f"TCKC rose at {cycle}, {cycle - last_move} cycles after TMSC moved, under a quarter "
-                            f"period ({quarter})")
+        if tck == 0 and t == 1 and last_move is not None and cycle - last_move < (quarter if port == 3 else half):
+            problems.append(f"TCKC rose at {cycle}, {cycle - last_move} cycles after TMSC moved, under "
+                            f"{'a quarter' if port == 3 else 'a half'} period")
         if tck == 1 and t == 0:
             last_fall = cycle
         tck, wire = t, w
@@ -284,10 +322,15 @@ def run_raw(elf: str, hz: int, cpu_hz: int) -> dict:
         if not span:
             problems.append(f"{name} moved nothing")
             continue
-        if span[-1][1] != 0:
-            problems.append(f"{name} left TCKC high")
+        if what is None:
+            move = next((i for i, (c, t, w) in enumerate(span) if w != before[start + i][1]), None)
+            if move is not None and before[start + move][0] == 1:
+                problems.append(f"{name}: TMS moved at {span[move][0]} with TCK still high from the raw bit")
+            continue
         rises = [i for i, (c, t, w) in enumerate(span) if t == 1 and (before[start + i][0] == 0)]
         if name.startswith("sequence"):
+            if span[-1][1] != idle:
+                problems.append(f"{name} left TCKC {'high' if span[-1][1] else 'low'}, idle level {idle}")
             if len(rises) != len(what):
                 problems.append(f"{name}: {len(rises)} TCKC periods for {len(what)} bits")
             sent = [int(span[i][2]) for i in rises]
@@ -300,6 +343,8 @@ def run_raw(elf: str, hz: int, cpu_hz: int) -> dict:
             if high:
                 problems.append(f"{name}: TMSC moved with TCKC high at {high[0]}")
             continue
+        if span[-1][1] != 0:
+            problems.append(f"{name} left TCKC high")
         edges, level = what
         if len(rises) != 1:
             problems.append(f"{name}: {len(rises)} TCKC rises, wanted 1")
@@ -310,22 +355,38 @@ def run_raw(elf: str, hz: int, cpu_hz: int) -> dict:
             problems.append(f"{name}: no fall")
             continue
         moves = [span[i][0] for i in range(rise + 1, fall) if span[i][2] != "z"]
-        if len(moves) != edges:
-            problems.append(f"{name}: {len(moves)} TMSC edges with TCKC high, wanted {edges}")
         marks = [span[rise][0], *moves, span[fall][0]]
         spacing = [b - a for a, b in zip(marks, marks[1:])]
         if min(spacing) < gap:
             problems.append(f"{name}: edges {min(spacing)} cycles apart, at least {gap} wanted")
-        level_before = before[start + rise][1]
         level_after = span[fall][2]
-        if level_before != str(level):
-            problems.append(f"{name}: TMSC {level_before} at the rise, asked {level}")
         if level_after != str(level ^ (edges & 1)):
             problems.append(f"{name}: TMSC {level_after} after {edges} edges from {level}")
-    return {"period": period, "frame": 0, "margin": None, "problems": problems}
+        level_before = before[start + rise][1]
+        if edges < 8:
+            if len(moves) != edges:
+                problems.append(f"{name}: {len(moves)} TMSC edges with TCKC high, wanted {edges}")
+            if level_before != str(level):
+                problems.append(f"{name}: TMSC {level_before} at the rise, asked {level}")
+            last = max((span[i][0] for i in range(rise) if span[i][2] != before[start + i][1]), default=None)
+            if last is not None and span[rise][0] - last < half:
+                problems.append(f"{name}: TMSC set {span[rise][0] - last} cycles before the rise, under a half period")
+            continue
+        # A reset: TMSC let go before the fall that starts it, the level driven after the rise.
+        first_fall = next((i for i in range(rise) if span[i][1] == 0 and before[start + i][0] == 1), None)
+        released = [i for i in range(rise) if span[i][2] == "z"]
+        if before[start][0] == 1 and (not released or first_fall is None or released[0] > first_fall):
+            problems.append(f"{name}: TMSC not let go before the fall")
+        if level_before != "z":
+            problems.append(f"{name}: TMSC {level_before} at the rise, wanted it let go")
+        if not moves or span[next(i for i in range(rise + 1, fall) if span[i][2] != "z")][2] != str(level):
+            problems.append(f"{name}: first level after the rise is not {level}")
+        if len(moves) - 1 != edges:
+            problems.append(f"{name}: {len(moves) - 1} TMSC edges after the level, wanted {edges}")
+    return problems
 
 
-def run_point(args: tuple[str, int, int, int, int, str, int, int, bool]) -> dict:
+def run_point(args: tuple[str, int, int, int, int, str, int, int, bool, tuple[int, int]]) -> dict:
     if args[5] == "raw":
         return run_raw(args[0], args[1], args[3])
     return run(*args)
@@ -349,6 +410,9 @@ def main() -> int:
                     help="leave out the period and phase rules, for the +armwire reference build, whose ARM paths "
                          "run phases shorter than asked (README.md, \"Check\"); the replies, the TDO windows and "
                          "the cJTAG wire rules still apply")
+    ap.add_argument("--idle", type=int, nargs="+", choices=[0, 1], default=[0, 1],
+                    help="DAP_JTAG_IdleClock levels to run each wire at; each is also run after connecting at "
+                         "the other level, at the slowest, a middle and the fastest clock")
     ap.add_argument("--jobs", type=int, default=min(4, available_cpus()),
                     help="independent clock simulations to run at once")
     args = ap.parse_args()
@@ -359,12 +423,20 @@ def main() -> int:
     # The slowest clock a host is likely to ask for, where an escape's gaps are longest.
     raw_mhz = [m for m in mhz] + ([] if args.mhz else [0.01])
 
+    # Each wire at both idle clock levels; raw output sweeps them itself. A level changed after
+    # connecting only moves where the first command starts, so three clocks cover it.
+    ordered = sorted(mhz)
+    flip_mhz = sorted({ordered[0], ordered[len(ordered) // 2], ordered[-1]})
     points = [
         (elf, int(m * 1e6 + 0.5), args.latency, cpu_hz, args.gen_latency, wire, args.stall, args.release_by,
-         not args.no_clock_rules)
+         not args.no_clock_rules, idle)
         for elf in args.elf
         for wire in args.wire
-        for m in (raw_mhz if wire == "raw" else mhz)
+        for idle, clocks in (
+            [((0, 0), raw_mhz)] if wire == "raw"
+            else [((i, i), mhz) for i in args.idle] + [((1 - i, i), flip_mhz) for i in args.idle]
+        )
+        for m in clocks
     ]
     if args.jobs == 1 or len(points) == 1:
         results = list(map(run_point, points))
@@ -373,13 +445,14 @@ def main() -> int:
             results = list(pool.map(run_point, points))
 
     failures = 0
-    print(f"{'image':>16} {'wire':>7} {'MHz':>8} {'P':>5} {'frame':>6} {'margin':>7}  problems")
+    print(f"{'image':>16} {'wire':>7} {'idle':>4} {'MHz':>8} {'P':>5} {'frame':>6} {'margin':>7}  problems")
     for point, r in zip(points, results):
-        elf, hz, _, _, _, wire, _, _, _ = point
+        elf, hz, _, _, _, wire, _, _, _, idle = point
         failures += bool(r["problems"])
         margin = "-" if r["margin"] is None else str(r["margin"])
-        print(f"{os.path.basename(os.path.dirname(elf)):>16} {wire:>7} {hz / 1e6:8.3f} {r['period']:5d} "
-              f"{r['frame']:6d} {margin:>7}  " + ("; ".join(r["problems"]) or "ok"))
+        shown = "-" if wire == "raw" else str(idle[1]) if idle[0] == idle[1] else f"{idle[0]}>{idle[1]}"
+        print(f"{os.path.basename(os.path.dirname(elf)):>16} {wire:>7} {shown:>4} "
+              f"{hz / 1e6:8.3f} {r['period']:5d} {r['frame']:6d} {margin:>7}  " + ("; ".join(r["problems"]) or "ok"))
     print(f"\n{len(points) - failures}/{len(points)} clock points clean")
     return 1 if failures else 0
 

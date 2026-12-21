@@ -104,17 +104,17 @@ def check_generation_refusals(c: Checker, elf: str) -> None:
         arm = sorted(n for n in sym if ARM_TRANSFER_PATHS.fullmatch(n.split(".")[0]))
         c.check(bool(arm), "the ARM reference carries no ARM transfer path")
         c.note("ARM reference: carries ARM's transfer paths, and is not held to the generation refusals")
-        # Its port answers DAP_JTAG_Format and DAP_JTAG_Escape at 0x24 and 0x25 too, so a batch
-        # that holds one has to find the command after it.
+        # Its port answers DAP_JTAG_Format, DAP_JTAG_Escape and DAP_JTAG_IdleClock at 0x24, 0x25 and
+        # 0x26 too, so a batch that holds one has to find the command after it.
         probe = build(elf, "jtag", True, Model())
         dap_setup(probe)
         probe.command(bytes([2, 2]))
         info = probe.command(bytes([0x00, 0x01]))
-        for payload in (bytes([0x24, 1]), bytes([0x25, 3, 1])):
+        for payload in (bytes([0x24, 9]), bytes([0x25, 3, 1]), bytes([0x26, 1])):
             reply = probe.command(bytes([0x7F, 2]) + payload + bytes([0x00, 0x01]))
             c.check(reply == bytes([0x7F, 2, payload[0], 0]) + info,
                     f"a batch with 0x{payload[0]:02x} answered {reply.hex()}")
-        c.note("ARM reference: 0x24 and 0x25 sized in a batch")
+        c.note("ARM reference: 0x24, 0x25 and 0x26 sized in a batch")
         return
     arm = sorted(n for n in sym if ARM_TRANSFER_PATHS.fullmatch(n.split(".")[0]))
     c.check(not arm, f"a product image carries ARM transfer paths: {', '.join(arm[:6])}")
@@ -225,24 +225,26 @@ def check_board(c: Checker, elf: str, request_slots: int) -> None:
         reply = probe.command(bytes([0x82]))
         flags, length = reply[7], reply[8]
         reported = reply[9 + length] if len(reply) > 9 + length else None
-        unconnected = probe.command(bytes([0x95, 0]))
-        probe.command(bytes([0x02, 2]))
-        enter = probe.command(bytes([0x95, 1]))
-        leave = probe.command(bytes([0x95, 0]))
+        tail = reply[9 + length + 9 : 9 + length + 13]
+        formats = int.from_bytes(tail, "little") if len(tail) == 4 else None
+        select = probe.command(bytes([0x95, 9]))
+        connect = probe.command(bytes([0x02, 3]))
         probe.command(bytes([0x03]))
+        idle = probe.command(bytes([0x97, 0]))
         two_pin = board != 2
         if reported != board:
             c.problems.append(f"{name} board: vendor 0x82 reports board {reported}, wanted {board}")
         if flags & 0x11:
             c.problems.append(f"{name} board: vendor 0x82 flags {flags:#04x} claim the old cJTAG control")
-        if (enter[1] == 0) != two_pin:
-            c.problems.append(f"{name} board: vendor 0x95 OScan1 answered {enter.hex()}")
-        if unconnected[1] != 0:
-            c.problems.append(f"{name} board: vendor 0x95 0 with no connection, which every board takes, "
-                              f"answered {unconnected.hex()}")
-        if leave[1] != 0:
-            c.problems.append(f"{name} board: vendor 0x95 0, which every board takes on a JTAG connection, "
-                              f"answered {leave.hex()}")
+        if formats != (0x6600 if two_pin else 0):
+            c.problems.append(f"{name} board: vendor 0x82's port-3 scan formats are {formats}, wanted "
+                              f"{0x6600 if two_pin else 0:#x}")
+        if (select[1] == 0) != two_pin:
+            c.problems.append(f"{name} board: vendor 0x95 OScan1 answered {select.hex()}")
+        if connect != bytes([0x02, 3 if two_pin else 0]):
+            c.problems.append(f"{name} board: DAP_Connect(3) answered {connect.hex()}")
+        if idle != bytes([0x97, 0]):
+            c.problems.append(f"{name} board: vendor 0x97 0, which every board takes, answered {idle.hex()}")
     c.note("board: CPU 1 reports each board as CPU 0 read it; cJTAG on the plain one and the Pro, "
            "the target's ISP pin released on both")
 

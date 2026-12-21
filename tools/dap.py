@@ -54,6 +54,8 @@ DAP_SWO_STATUS = 0x1B
 DAP_SWO_DATA = 0x1C
 SWO_ACTIVE, SWO_STREAM_ERROR, SWO_OVERRUN = 0x01, 0x40, 0x80
 DAP_VENDOR_JTAG_FORMAT = 0x95  # DAP_JTAG_Format as proposed for CMSIS-DAP
+DAP_VENDOR_JTAG_IDLE_CLOCK = 0x97  # DAP_JTAG_IdleClock
+DAP_PORT_CJTAG = 3  # DAP_Connect's cJTAG port, as proposed
 DAP_VENDOR_JTAG_ESCAPE = 0x96  # DAP_JTAG_Escape
 USB_RESTART_REQUEST = 0x03
 USB_CORE1_STATUS_REQUEST = 0x04  # DAP_SHARED_CORE1_STATUS_REQUEST
@@ -374,14 +376,15 @@ EXTENDED = {0: "energy capture", 2: "energy total", 3: "SPI", 4: "I2C", 5: "cali
 def parse_identify(body: bytes) -> dict | None:
     """Vendor 0x82's reply after its ID, as docs/host-interface.md lays it out, or None if it is not
     Verge's. Each field is read only from the format that added it: the board from format 3, vendor
-    0x83's scan formats in formats 4 to 6, the extended capabilities from format 6. The fields a
-    reply does not hold are None. A v1 HID reply is padded, so a field is never taken from length."""
+    0x83's scan formats in formats 4 to 6, the extended capabilities from format 6, the port-3 scan
+    formats from format 10. The fields a reply does not hold are None. A v1 HID reply is padded, so a
+    field is never taken from length."""
     if body[:5] != b"CJTAG" or len(body) < 8:
         return None
     version, flags, length = body[5], body[6], body[7]
     tail = body[8 + length :]
     out = {"format": version, "flags": flags, "build": body[8 : 8 + length].decode(errors="replace"),
-           "board": None, "scan_formats": None, "extended": None}
+           "board": None, "scan_formats": None, "extended": None, "port3_formats": None}
     if version >= 3 and len(tail) >= 1:
         out["board"] = tail[0]
     if 4 <= version <= 6 and len(tail) >= 5:
@@ -389,6 +392,9 @@ def parse_identify(body: bytes) -> dict | None:
         out["scan_formats"] = [n for n in range(32) if formats >> n & 1]
     if version >= 6 and len(tail) >= 9:
         out["extended"] = int.from_bytes(tail[5:9], "little")
+    if version >= 10 and len(tail) >= 13:
+        formats = int.from_bytes(tail[9:13], "little")
+        out["port3_formats"] = [n for n in range(32) if formats >> n & 1]
     return out
 
 
@@ -1424,7 +1430,8 @@ def cmd_jgen(args) -> int:
 
 JLOG_COMMANDS = {0x02: "Connect", 0x03: "Disconnect", 0x04: "TransferConfigure", 0x05: "Transfer",
                  0x06: "TransferBlock", 0x11: "SWJ_Clock", 0x12: "SWJ_Sequence", 0x14: "JTAG_Sequence",
-                 0x15: "JTAG_Configure", 0x95: "JTAG format", 0x96: "JTAG escape", 0x8A: "JTAG gen", 0x8B: "JTAG pacing"}
+                 0x15: "JTAG_Configure", 0x95: "JTAG format", 0x96: "JTAG escape", 0x97: "JTAG idle clock",
+                 0x8A: "JTAG gen", 0x8B: "JTAG pacing"}
 JLOG_CHANGED = ("first", "owner", "wire", "period", "latency", "chain", "idle", "transfers")
 CORE_HZ = 150e6
 
@@ -1723,17 +1730,22 @@ def tap_walk(state: str, tms: str) -> str:
     return state
 
 
-def frame_oscan1(probe: Probe, scan_format: int = OSCAN1, tap: str = "rti") -> None:
-    """DAP_JTAG_Format (vendor 0x95) for SCNFMT `scan_format`, value SCNFMT - 8, which on a JTAG
-    connection starts framing at once. OScan2, 5 and 6 start tracking the TAP in Run-Test/Idle, so a
-    host leaves it there first. A probe that refuses it leaves the wire unframed, and every read after
-    the activation comes back as noise rather than an error."""
+def frame_oscan1(probe: Probe, scan_format: int = OSCAN1, tap: str = "rti", connect: bool = False) -> None:
+    """DAP_JTAG_Format (vendor 0x95) for SCNFMT `scan_format`, which tracks the TAP from Run-Test/Idle
+    again, and with `connect` DAP_Connect(3) after it, from port 2, which starts framing. OScan2, 5 and 6
+    frame by the TAP state, so a host leaves it in Run-Test/Idle first. A probe that refuses either
+    leaves the wire unframed, and every read after the activation comes back as noise rather than an
+    error."""
     if scan_format != OSCAN1 and tap != "rti":
         raise RuntimeError(f"format {scan_format} starts framing in Run-Test/Idle, not {tap}")
-    request = [DAP_VENDOR_JTAG_FORMAT, scan_format - 8]
+    request = [DAP_VENDOR_JTAG_FORMAT, scan_format]
     reply = probe.command(bytes(request))
     if reply[1] != 0:
         raise RuntimeError(f"the probe refused framing format {scan_format} (vendor {bytes(request).hex()} answered {reply.hex()})")
+    if connect:
+        reply = probe.command(bytes([DAP_CONNECT, DAP_PORT_CJTAG]))
+        if reply[1] != DAP_PORT_CJTAG:
+            raise RuntimeError(f"the probe refused DAP_Connect(3) (answered {reply.hex()})")
 
 
 def command_frames(opcode: int, operand: int) -> str:
@@ -1813,7 +1825,7 @@ def run_ti_activation(probe: Probe, steps=TI_OSCAN1) -> None:
                 wire.writes.append((0, 0))
                 wire.tck = 0
                 flush()
-                frame_oscan1(probe, scan_format, tap)
+                frame_oscan1(probe, scan_format, tap, connect=True)
                 framing = True
             walk = TapWalk()
             walk.tms, walk.tdi, walk.cap = arg, "1" * len(arg), "0" * len(arg)
@@ -1942,6 +1954,9 @@ def cmd_cjtag(args) -> int:
     """
     probe = one(args)
     print(f"{probe.serial}  {probe.vendor} / {probe.product}")
+    # TCK and TCKC rest low, as revision 0.4 of the cJTAG proposal recommends for cJTAG. The activation
+    # runs on port 2's pins, and DAP_Connect(3) after it starts framing.
+    probe.command(bytes([DAP_VENDOR_JTAG_IDLE_CLOCK, 0]))
     status = probe.connect(2)
     print(f"  DAP_Connect -> {status} ({'JTAG' if status == 2 else 'failed'})")
     status = probe.swj_clock(args.hz)
@@ -1975,8 +1990,8 @@ def cmd_cjtag(args) -> int:
         program.escape(args.escape_b).clock("0" * args.idle + CJTAG_SELECT_OSCAN1 + args.raw + "0" * args.pad)
         replay_pins(probe, program.writes)
         print(f"  synthetic activation: {len(program.writes)} pin writes")
-        reply = probe.command(bytes([DAP_VENDOR_JTAG_FORMAT, 1]))
-        print(f"  vendor 0x95 01 (frame as OScan1, no activation) -> status {reply[1]}")
+        frame_oscan1(probe, connect=True)
+        print("  vendor 0x95 09 and DAP_Connect(3): framing as OScan1, no activation")
     elif args.replay:
         windows = [tuple(float(x) for x in w.split(":")) for w in args.window] or [(args.start, args.until)]
         writes = capture_pin_writes(args.replay, args.tmsc, args.tckc, windows)
@@ -1984,8 +1999,8 @@ def cmd_cjtag(args) -> int:
         writes += [(0, 0), (1, 0), (0, 1)] * args.pad
         replay_pins(probe, writes)
         print(f"  replayed {len(writes)} pin writes from {args.replay}")
-        reply = probe.command(bytes([DAP_VENDOR_JTAG_FORMAT, 1]))
-        print(f"  vendor 0x95 01 (frame as OScan1, no activation) -> status {reply[1]}")
+        frame_oscan1(probe, connect=True)
+        print("  vendor 0x95 09 and DAP_Connect(3): framing as OScan1, no activation")
     ones = (1 << 64) - 1 if args.tdi else 0
     if args.pre_tms:
         # One sequence per run of equal TMS, carrying that run's TDI bits; with framing on, every
@@ -2037,7 +2052,8 @@ def cmd_cjtag(args) -> int:
         probe.jtag_sequence([(args.tlr_after, 1, False, 0)])
         print(f"  {args.tlr_after} framed TMS-high clocks: Test-Logic-Reset")
     if not args.keep:
-        probe.command(bytes([DAP_VENDOR_JTAG_FORMAT, 0]))
+        # Port 2 again, which stops framing.
+        probe.command(bytes([DAP_CONNECT, 2]))
     probe.release()
     return 1 if wrong else 0
 

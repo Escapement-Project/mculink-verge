@@ -35,9 +35,11 @@
 /// Marks a moment in Verge Aux's energy stream, stamped as the command runs
 /// (docs/host-interface.md, "Markers: 0x94").
 #define ID_VENDOR_MARK ID_DAP_Vendor20
-/// DAP_JTAG_Format and DAP_JTAG_Escape as proposed for CMSIS-DAP (0x24 and 0x25 there), until ARM
-/// assigns them: `ID Format` and `ID EdgeCount Level`, each answered `ID Status` (src/cjtag.h).
+/// DAP_JTAG_Format, DAP_JTAG_Escape and DAP_JTAG_IdleClock as proposed for CMSIS-DAP (0x24, 0x25 and
+/// 0x26 there), until ARM assigns them: `ID Format`, `ID EdgeCount Level` and `ID Level`, each answered
+/// `ID Status` (src/cjtag.h).
 #define ID_VENDOR_JTAG_FORMAT ID_DAP_Vendor21
 #define ID_VENDOR_JTAG_ESCAPE ID_DAP_Vendor22
+#define ID_VENDOR_JTAG_IDLE_CLOCK ID_DAP_Vendor23
 
 #endif

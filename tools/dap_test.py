@@ -12,7 +12,7 @@ import sys
 from unittest import mock
 
 import dap
-from dap import DAP_VENDOR_JTAG_FORMAT, Probe, UnknownCommand, parse_identify
+from dap import Probe, UnknownCommand, parse_identify
 
 
 def reply(format: int, flags: int, build: bytes, tail: bytes) -> bytes:
@@ -26,7 +26,14 @@ def u32(value: int) -> bytes:
 # Format 9 on the standalone board: the board, a zero where formats 4 to 6 had vendor 0x83's scan
 # formats, then the extended capabilities.
 assert parse_identify(reply(9, 0x6C, b"v0.3.0", bytes([0]) + u32(0) + u32(0x440))) == {
-    "format": 9, "flags": 0x6C, "build": "v0.3.0", "board": 0, "scan_formats": None, "extended": 0x440}
+    "format": 9, "flags": 0x6C, "build": "v0.3.0", "board": 0, "scan_formats": None, "extended": 0x440,
+    "port3_formats": None}
+
+# Format 10 adds the port-3 scan formats, SCNFMT 9, 10, 13 and 14, which format 9's padding is not.
+found = parse_identify(reply(10, 0x6C, b"v0.4.0", bytes([1]) + u32(0) + u32(0x440) + u32(0x6600)))
+assert (found["board"], found["extended"], found["port3_formats"]) == (1, 0x440, [9, 10, 13, 14]), found
+found = parse_identify(reply(9, 0x6C, b"v0.3.0", bytes([1]) + u32(0) + u32(0x440) + u32(0x6600)))
+assert found["port3_formats"] is None, found
 
 # Format 6 carried the scan formats, OScan1 and OScan2 here, and already the extended capabilities.
 found = parse_identify(reply(6, 0x2D, b"abc1234", bytes([1]) + u32((1 << 9) | (1 << 10)) + u32(1)))
@@ -92,7 +99,7 @@ assert status == 1, out
 assert "IDCODE 0xffffffff (expected 0x3bb4102f)" in out, out
 # A wrong read still turns framing off and releases the probe.
 last = probe.command.call_args
-assert last.args[0] == bytes([DAP_VENDOR_JTAG_FORMAT, 0]), last
+assert last.args[0] == bytes([0x02, 2]), last
 assert probe.release.called
 # A wrong read followed by a right one still fails.
 status, _, out = cjtag([0xFFFF_FFFF, 0x3BB4102F])
@@ -102,6 +109,6 @@ assert status == 0, out
 status, _, out = cjtag([0x9234_5677], "--expect", "0x92345676")
 assert status == 1, out
 
-print("dap.py reads vendor 0x82 at formats 2, 5, 6 and 8 as docs/host-interface.md lays them out, "
+print("dap.py reads vendor 0x82 at formats 2, 5, 6, 9 and 10 as docs/host-interface.md lays them out, "
       "tells an unknown command from a missing or out-of-step reply, and `cjtag` exits 1 on a "
       "wrong IDCODE")

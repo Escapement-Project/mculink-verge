@@ -41,6 +41,7 @@ from cycles import (  # noqa: E402
     ID_TRANSFER_CONFIG,
     Machine,
     Model,
+    ID_JTAG_IDLE_CLOCK,
     TWO_PIN,
     Target,
     cjtag_enter,
@@ -72,7 +73,52 @@ def wire(trace: list[str], two_pin: bool = False) -> list[str]:
             j += 1
         events[i:j] = sorted(events[i:j], key=lambda event: event[0] == "I")
         i = j + 1
-    return handoff(events) if two_pin else events
+    if two_pin:
+        return settle(handoff(events))
+    return fall_first(events) if IGNORE_SAMPLES else events
+
+
+def fall_first(events: list[str]) -> list[str]:
+    """A JTAG trace with each fall moved ahead of the TMS and TDI changes between the same two rises.
+    A TAP takes TMS and TDI on the rise, and a fall moves only TDO, whose samples --ignore-samples
+    leaves out. At idle clock level 0 the port for ARM's CMSIS-DAP lowers TCK after each transfer and
+    sets the next one's TMS after it, where Verge's transfers lower it with the next clock's data."""
+    out: list[str] = []
+    segment: list[str] = []
+    for event in events + ["^"]:
+        if event[0] == "^":
+            falls = [e for e in segment if e == "v"]
+            out += falls + sorted((e for e in segment if e != "v"), key=lambda e: e[0] == "I")
+            segment = []
+            if event != "^" or len(event) > 1:
+                out.append(event)
+        else:
+            segment.append(event)
+    return out
+
+
+def settle(events: list[str]) -> list[str]:
+    """A cJTAG trace with each run of TMSC levels written between two edges with TCKC low kept as its
+    last level, and none after the last edge where TCKC rests low. The target samples TMSC only on
+    edges, and a move with TCKC low is no escape edge. Verge's take-back drives the level its output
+    latch held before it stores the packet's, and at idle clock level 0 it takes the wire back after
+    the last TDO packet's fall, where the port for ARM's CMSIS-DAP stores first and drives after, and
+    takes the wire back only for its next packet."""
+    first_edge = next((e for e in events if e[0] in "^v"), None)
+    low = first_edge is None or first_edge[0] == "^"
+    out: list[str] = []
+    for event in events:
+        if event[0] == "^":
+            low = False
+        elif event == "v":
+            low = True
+        elif low and event in ("W0", "W1") and out and out[-1] in ("W0", "W1"):
+            out[-1] = event
+            continue
+        out.append(event)
+    while low and out and out[-1] in ("W0", "W1"):
+        out.pop()
+    return out
 
 
 def handoff(events: list[str]) -> list[str]:
@@ -166,7 +212,8 @@ def run(
 
 
 def run_jtag(
-    elf: str, ack: int, read: bool, idle: int, word: int, count: int = 1, index: int = 0, words: int = 2
+    elf: str, ack: int, read: bool, idle: int, word: int, count: int = 1, index: int = 0, words: int = 2,
+    idle_clock: int = 1,
 ) -> tuple[list[str], bytes]:
     """The same comparison for JTAG, with a TAP that walks the state machine.
 
@@ -181,6 +228,7 @@ def run_jtag(
     probe = Machine(elf, Target([]), restart_at=set(), model=Model(), timed=False)
     probe.tap = JtagTap(dr, 35)
     probe.command(bytes([ID_CONNECT, 2]))
+    probe.command(bytes([ID_JTAG_IDLE_CLOCK, idle_clock]))
     probe.command(bytes([ID_JTAG_PACING, 0]))
     probe.command(bytes([ID_SWJ_CLOCK]) + u32(10_000_000))
     probe.command(bytes([ID_TRANSFER_CONFIG, idle]) + u16(2) + u16(0))
@@ -195,7 +243,8 @@ def run_jtag(
 
 
 def run_cjtag(
-    elf: str, ack: int, read: bool, idle: int, word: int, fast: bool, words: int = 2, wire_name: str = "cjtag"
+    elf: str, ack: int, read: bool, idle: int, word: int, fast: bool, words: int = 2, wire_name: str = "cjtag",
+    idle_clock: int = 0,
 ) -> tuple[list[str], bytes]:
     """The same comparison again, through OScan1 framing.
 
@@ -211,7 +260,7 @@ def run_cjtag(
     probe.command(bytes([ID_SWJ_CLOCK]) + u32(50_000_000 if fast else 10_000_000))
     probe.command(bytes([ID_TRANSFER_CONFIG, idle]) + u16(2) + u16(0))
     probe.command(bytes([ID_JTAG_CONFIGURE, 1, 4]))
-    probe.command(cjtag_enter(wire_name))
+    probe.command(cjtag_enter(wire_name, idle_clock))
 
     # Framing on tells the firmware the TAP is in Run-Test/Idle, where a host leaves it after its own
     # activation; start the model there too.
@@ -238,14 +287,18 @@ def run_jtag_commands(
     commands: list[bytes],
     chain: tuple[int, ...] = (4,),
     index: int = 0,
+    idle_clock: int | None = None,
 ) -> tuple[list[str], bytes]:
     """Any commands with JTAG or through OScan1 framing, against the TAP run_jtag and
     run_cjtag use: the replies, joined. The TAP is at chain position `index`; the TAPs nearer TDO
     are in BYPASS during a DR scan, one zero each ahead of its DR."""
     dr = (((ack >> 1) & 1) | ((ack & 1) << 1) | (((ack >> 2) & 1) << 2) | (word << 3)) << index
     two_pin = wire_name in TWO_PIN
+    if idle_clock is None:
+        idle_clock = 0 if two_pin else 1
     probe = Machine(elf, Target([]), restart_at=set(), model=Model(), timed=False)
     probe.command(bytes([ID_CONNECT, 2]))
+    probe.command(bytes([ID_JTAG_IDLE_CLOCK, idle_clock]))
     probe.command(bytes([ID_JTAG_PACING, 0]))
     probe.command(bytes([ID_JTAG_GEN, 0, 0, JTAG_GEN_PIN]))
     # With JTAG the generated path samples a short clock's TDO after the next falling edge,
@@ -255,7 +308,7 @@ def run_jtag_commands(
     probe.command(bytes([ID_TRANSFER_CONFIG, idle]) + u16(2) + u16(2))
     probe.command(bytes([ID_JTAG_CONFIGURE, len(chain)]) + bytes(chain))
     if two_pin:
-        probe.command(cjtag_enter(wire_name))
+        probe.command(cjtag_enter(wire_name, idle_clock))
         probe.cjtag_tap = JtagTap(dr, 35 + index)
         probe.cjtag_oscan2 = wire_name == "cjtag2"
         probe.cjtag_oscan5 = wire_name == "cjtag5"
@@ -439,7 +492,16 @@ def wire_commands(wire: str) -> tuple[str, ...]:
 
 
 def cases_for(wire: str, command: str) -> tuple[list[tuple], str]:
-    """Each case: (name, runner, args, kwargs); the runner takes the image first."""
+    """Each case: (name, runner, args, kwargs); the runner takes the image first. JTAG's and cJTAG's
+    at both idle clock levels."""
+    cases, summary = level_cases(wire, command)
+    if wire == "swd" or command == "transfer" and wire not in TWO_PIN and wire != "jtag":
+        return cases, summary
+    return [(f"{name} idle-clock={level}", runner, args, {**kwargs, "idle_clock": level})
+            for level in (0, 1) for name, runner, args, kwargs in cases], summary
+
+
+def level_cases(wire: str, command: str) -> tuple[list[tuple], str]:
     if wire in ("cjtag", "cjtag2", "cjtag5", "cjtag6", "jtag") and command != "block":
         cases = [(name, run_jtag_commands, (wire, *case), {}) for name, case in jtag_command_cases(command)]
         summary = f"{'cJTAG' if wire in TWO_PIN else 'JTAG'} {command} cases"

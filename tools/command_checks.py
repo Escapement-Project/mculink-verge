@@ -1,7 +1,7 @@
 """CMSIS-DAP commands as a host sends them: every command answers, within its bounds, and the
 firmware says what it is."""
 
-from cycles import Machine, Model, PIN_TCK, PIN_TDI, RETURN_MAGIC, SCRATCH, SRAM, Target, build, dap_setup, u16, u32
+from cycles import Machine, Model, PIN_SWDIO, PIN_TCK, PIN_TDI, PIN_TXEN, RETURN_MAGIC, SCRATCH, SRAM, Target, build, dap_setup, u16, u32
 from unicorn.arm_const import UC_ARM_REG_PC
 from image_support import Checker, DAP_ID_PRODUCT, DAP_ID_SER_NUM, shared_offsets, short_enums, symbols_with_size
 
@@ -40,8 +40,9 @@ DAP_COMMANDS = {
     0x1E: b"\x00\x01",  # SWO_ExtendedStatus
     0x7F: b"\x01\x00\xf0",  # ExecuteCommands, one Info
     0x82: b"",  # our CJTAG_INFO
-    0x95: b"\x00",  # our DAP_JTAG_Format, conventional JTAG, which with no connection clears a selection
+    0x95: b"\x09",  # our DAP_JTAG_Format, OScan1, which only stores the format
     0x96: b"\x02\x01",  # our DAP_JTAG_Escape, refused with no JTAG connection
+    0x97: b"\x01",  # our DAP_JTAG_IdleClock, level 1, which only stores the level
     # Our TARGET, reading the supply. The emulator's ADC never finishes calibrating, so this takes
     # the timeout path and answers DAP_ERROR: what is checked is that it answers at all, which is
     # the property that matters on hardware too.
@@ -323,38 +324,38 @@ def check_bounded_commands(c: Checker, elf: str, slots: int) -> None:
 
 
 def check_cjtag_commands(c: Checker, probe: Machine) -> None:
-    """DAP_JTAG_Format (vendor 0x95) and DAP_JTAG_Escape (0x96) without a target: Format of the
-    values offered, refused over SWD; while disconnected it selects the format the next DAP_Connect(2)
-    starts in and moves no pin, on a JTAG connection it changes the format at once; into an OScan
-    format TCKC low and TDI let go, back to 0 TDI driven high; every connection the probe accepts
-    using the selection up, DAP_Connect(2) into one framing with TCKC low, TDI let go and no TCKC rise,
-    a live format not carrying into a connect, DAP_Disconnect ending framing and clearing the
-    selection; a refused command moving no pin and changing nothing; no TCKC period from Format, DAP_Connect or DAP_Disconnect on leaving OScan2 or OScan6,
-    whichever idle state framed clocks left the TAP in; Escape only on a JTAG connection, of 2
-    edges or more from level 0 or 1; raw DAP_SWJ_Sequence while framing. Framing on or off is what
-    vendor 0x82's flag bit 1 reports."""
+    """Revision 0.4 of the cJTAG proposal without a target: DAP_JTAG_Format (vendor 0x95), DAP_JTAG_Escape
+    (0x96), DAP_JTAG_IdleClock (0x97) and DAP_Connect(3). Format takes SCNFMT 9, 10, 13 and 14 on any
+    connection or none, keeps them across DAP_Connect and DAP_Disconnect, and moves no pin. IdleClock
+    takes 0 and 1 anywhere, moves no pin, and DAP_Disconnect puts it back to 1. DAP_Connect(3) frames,
+    with TCKC set straight to the idle clock level, TMSC and TDI let go; DAP_Connect(2) from it stops
+    framing, drives TMS and TDI, and keeps TCK where it rests. A refused command moves no pin and
+    changes nothing. No TCKC period from Format, DAP_Connect or DAP_Disconnect on leaving OScan2 or
+    OScan6, whichever idle state framed clocks left the TAP in. Escape only on port 2 or 3, of 2 edges
+    or more from level 0 or 1, ending with TCK low. Framing on or off is what vendor 0x82's flag bit 1
+    reports."""
     def framing() -> bool:
         reply = probe.command(bytes([0x82]))
         return bool(reply[7] & 0x02)
 
     def quiet(name: str, request: bytes) -> None:
-        """`request` sends no TCKC period: the trailing frame in OScan2 and OScan6 is the host's. Arm's
-        pin set-up may still raise TCKC once, or let the pins go."""
+        """`request` sends no TCKC period: the trailing frame in OScan2 and OScan6 is the host's."""
         probe.pin_events = []
         probe.command(request)
         events, probe.pin_events = probe.pin_events, None
-        levels = [0] + [clock for _, clock, _ in events]
+        levels = [(probe.level >> PIN_TCK) & 1 if not events else events[0][1]] + [clock for _, clock, _ in events]
         falls = sum(1 for a, b in zip(levels, levels[1:]) if (a, b) == (1, 0))
-        checks.append((f"{name} sent {falls} TCKC periods", falls == 0))
+        rises = sum(1 for a, b in zip(levels, levels[1:]) if (a, b) == (0, 1))
+        checks.append((f"{name} sent {min(falls, rises)} TCKC periods", min(falls, rises) == 0))
 
-    ok = {0x95: bytes([0x95, 0]), 0x96: bytes([0x96, 0])}
-    err = {0x95: bytes([0x95, 0xFF]), 0x96: bytes([0x96, 0xFF])}
+    ok = {0x95: bytes([0x95, 0]), 0x96: bytes([0x96, 0]), 0x97: bytes([0x97, 0])}
+    err = {0x95: bytes([0x95, 0xFF]), 0x96: bytes([0x96, 0xFF]), 0x97: bytes([0x97, 0xFF])}
     # Escapes pace from the clock delay DAP_Setup or DAP_SWJ_Clock sets, and link-time optimisation
     # folds DAP_Setup into main.
     probe.command(bytes([0x11]) + (1_000_000).to_bytes(4, "little"))
     checks: list[tuple[str, bool]] = []
 
-    refusals = (err[0x95], err[0x96], bytes([0x02, 0]))
+    refusals = (err[0x95], err[0x96], err[0x97], bytes([0x02, 0]))
 
     def answer(name: str, request: bytes, want: bytes) -> None:
         """A refusal also has to leave every pin alone: no write that moves TCKC or TMSC on the way,
@@ -378,6 +379,13 @@ def check_cjtag_commands(c: Checker, probe: Machine) -> None:
             return "let go"
         return "high" if (probe.level >> PIN_TDI) & 1 else "low"
 
+    def tms() -> str:
+        """TMS or TMSC as the probe leaves it: driven, through the pin and its buffer, or let go."""
+        return "driven" if (probe.dir >> PIN_SWDIO) & 1 and (probe.level >> PIN_TXEN) & 1 else "let go"
+
+    def tck() -> int:
+        return (probe.level >> PIN_TCK) & 1
+
     def still(name: str, request: bytes, want: bytes) -> None:
         """An accepted command that must leave every pin as it was: no TCKC or TMSC change on the way,
         and port 0's levels and directions unchanged."""
@@ -390,130 +398,106 @@ def check_cjtag_commands(c: Checker, probe: Machine) -> None:
         checks.append((f"{name} moved pins: level {before[0]:#x} to {after[0]:#x}, direction {before[1]:#x} to "
                        f"{after[1]:#x}, {len(events)} TCKC or TMSC changes", after == before and not events))
 
-    def connect_into(name: str, request: bytes) -> None:
-        """DAP_Connect(2) into a selected format: framing, TCKC low, TDI let go, and no TCKC rise on
-        the way, which conventional JTAG's set-up would make."""
+    def connect(name: str, port: int, idle: int, frames: bool) -> None:
+        """DAP_Connect(2) or (3): the port's answer, framing on port 3 only, TCK at the idle clock level
+        with no pulse on the way, and the TMS and TDI drivers port 3 lets go and port 2 drives."""
         probe.pin_events = []
-        got = probe.command(request)
+        got = probe.command(bytes([0x02, port]))
         events, probe.pin_events = probe.pin_events, None
-        levels = [0] + [clock for _, clock, _ in events]
-        rises = sum(1 for a, b in zip(levels, levels[1:]) if (a, b) == (0, 1))
-        clock = (probe.level >> PIN_TCK) & 1
-        checks.append((f"{name} answered {got.hex()}, wanted 0202", got == bytes([0x02, 2])))
-        checks.append((f"{name}: framing {framing()}, TCKC {clock}, TDI {tdi()}, {rises} TCKC rises; wanted "
-                       "framing, TCKC low, TDI let go, none", framing() and clock == 0 and tdi() == "let go" and rises == 0))
+        levels = [clock for _, clock, _ in events]
+        pulses = sum(1 for a, b in zip(levels, levels[1:]) if a != b)
+        checks.append((f"{name} answered {got.hex()}, wanted 02{port:02x}", got == bytes([0x02, port])))
+        drivers = ("let go", "let go") if port == 3 else ("driven", "high")
+        checks.append((f"{name}: framing {framing()}, TCK {tck()}, TMS {tms()}, TDI {tdi()}, {pulses} TCK moves "
+                       f"after the first; wanted framing {frames}, TCK {idle}, TMS {drivers[0]}, TDI {drivers[1]}, "
+                       "none", framing() == frames and tck() == idle and (tms(), tdi()) == drivers and pulses == 0))
 
-    # Disconnected, Format selects the next JTAG connection's format and moves nothing.
+    # Disconnected: Format and IdleClock store and move nothing; Escape needs port 2 or 3.
     answer("Escape with nothing connected", bytes([0x96, 10, 1]), err[0x96])
-    for value in (0, 1, 2, 3, 5, 6, 0xFF):
-        if value in (0, 1, 2, 5, 6):
-            still(f"Format {value} while disconnected", bytes([0x95, value]), ok[0x95])
-        else:
-            answer(f"Format {value} while disconnected", bytes([0x95, value]), err[0x95])
-        checks.append((f"framing while disconnected after Format {value}", not framing()))
-    answer("DAP_Connect(1), which uses the selection up", bytes([0x02, 1]), bytes([0x02, 1]))
-    for value in (0, 1, 2):
-        answer(f"Format {value} over SWD", bytes([0x95, value]), err[0x95])
-    answer("Escape over SWD", bytes([0x96, 10, 1]), err[0x96])
-    answer("DAP_Connect(2) after SWD used the selection up", bytes([0x02, 2]), bytes([0x02, 2]))
-    checks.append(("framing after DAP_Connect(2) with nothing selected", not framing()))
-    answer("Format 0 on a conventional JTAG connection", bytes([0x95, 0]), ok[0x95])
-    checks.append((f"framing, or TDI {tdi()}, after Format 0 on a conventional JTAG connection",
-                   not framing() and tdi() == "high"))
+    for value in (9, 10, 13, 14):
+        still(f"Format {value} while disconnected", bytes([0x95, value]), ok[0x95])
+    for value in (0, 1, 2, 3, 5, 6, 8, 11, 12, 15, 16, 0xFF):
+        answer(f"Format {value} while disconnected", bytes([0x95, value]), err[0x95])
+    for level in (0, 1):
+        still(f"IdleClock {level} while disconnected", bytes([0x97, level]), ok[0x97])
+    for level in (2, 0xFF):
+        answer(f"IdleClock {level}", bytes([0x97, level]), err[0x97])
+    checks.append(("framing while disconnected", not framing()))
 
-    for value in (3, 4, 7, 8, 9, 0xFF):
-        answer(f"Format {value}", bytes([0x95, value]), err[0x95])
-    checks.append(("framing after a refused Format", not framing()))
-    answer("Format 1", bytes([0x95, 1]), ok[0x95])
-    checks.append(("no framing after Format 1", framing()))
-    clock = (probe.level >> PIN_TCK) & 1
-    checks.append((f"TDI {tdi()} and TCKC at {clock} after Format 1, wanted TDI let go and TCKC low",
-                   tdi() == "let go" and clock == 0))
-    answer("Format 3 while framing", bytes([0x95, 3]), err[0x95])
-    checks.append(("framing stopped by a refused Format", framing()))
+    # Over SWD Format and IdleClock still store; nothing frames.
+    answer("DAP_Connect(1)", bytes([0x02, 1]), bytes([0x02, 1]))
+    still("Format 10 over SWD", bytes([0x95, 10]), ok[0x95])
+    still("IdleClock 0 over SWD", bytes([0x97, 0]), ok[0x97])
+    answer("Escape over SWD", bytes([0x96, 10, 1]), err[0x96])
+    checks.append(("framing over SWD", not framing()))
+
+    # Port 2 at idle level 0 from SWD, port 3 from it and back, each keeping TCK low.
+    connect("DAP_Connect(2) from SWD at idle 0", 2, 0, False)
+    still("Format 9 on port 2", bytes([0x95, 9]), ok[0x95])
+    checks.append(("framing on port 2 after Format 9", not framing()))
+    connect("DAP_Connect(3) from port 2 at idle 0", 3, 0, True)
     answer("raw DAP_SWJ_Sequence while framing", bytes([0x12, 8, 0xA5]), bytes([0x12, 0]))
     answer("Escape of 0 edges", bytes([0x96, 0, 1]), err[0x96])
     answer("Escape of 1 edge", bytes([0x96, 1, 1]), err[0x96])
     answer("Escape from level 2", bytes([0x96, 10, 2]), err[0x96])
     answer("Escape of 10 edges while framing", bytes([0x96, 10, 1]), ok[0x96])
-    checks.append(("framing stopped by an escape", framing()))
-    answer("Format 0", bytes([0x95, 0]), ok[0x95])
-    checks.append(("framing still on after Format 0", not framing()))
-    checks.append((f"TDI {tdi()} after Format 0 from OScan1, wanted high", tdi() == "high"))
-    answer("Escape of 7 edges in conventional JTAG", bytes([0x96, 7, 0]), ok[0x96])
-    answer("Format 2", bytes([0x95, 2]), ok[0x95])
-    answer("DAP_Connect(3), which DAP_Connect refuses", bytes([0x02, 3]), bytes([0x02, 0]))
-    checks.append(("framing stopped by a refused DAP_Connect", framing()))
-    answer("Format 6, from OScan2", bytes([0x95, 6]), ok[0x95])
-    checks.append(("no framing after Format 6 from OScan2", framing()))
-    answer("DAP_Connect(2) while framing", bytes([0x02, 2]), bytes([0x02, 2]))
-    checks.append(("framing after a DAP_Connect(2) while framing, which starts conventional", not framing()))
-    answer("Format 6", bytes([0x95, 6]), ok[0x95])
-    answer("DAP_Disconnect while framing", bytes([0x03]), bytes([0x03, 0]))
-    checks.append(("framing on after DAP_Disconnect", not framing()))
-    answer("Format 6 after DAP_Disconnect", bytes([0x95, 6]), ok[0x95])
-    connect_into("DAP_Connect(2) into OScan6", bytes([0x02, 2]))
-    answer("DAP_Connect(2) on a live OScan6 connection", bytes([0x02, 2]), bytes([0x02, 2]))
-    checks.append(("framing after DAP_Connect(2) on a live connection, which carries nothing over", not framing()))
+    checks.append((f"framing stopped by an escape, or TCK {tck()} after it, wanted low", framing() and tck() == 0))
+    still("Format 13 while framing", bytes([0x95, 13]), ok[0x95])
+    answer("Format 3 while framing", bytes([0x95, 3]), err[0x95])
+    checks.append(("framing stopped by a Format", framing()))
+    connect("DAP_Connect(2) from port 3 at idle 0", 2, 0, False)
+    answer("Escape of 7 edges on port 2", bytes([0x96, 7, 0]), ok[0x96])
+
+    # Idle level 1: the live changes keep TCK high, and DAP_Disconnect puts the level back to 1.
+    still("IdleClock 1 on port 2", bytes([0x97, 1]), ok[0x97])
+    answer("DAP_JTAG_Sequence to rest TCK at 1", bytes([0x14, 1, 0x01, 0xFF]), bytes([0x14, 0]))
+    connect("DAP_Connect(3) from port 2 at idle 1", 3, 1, True)
+    connect("DAP_Connect(3) on port 3 again", 3, 1, True)
+    connect("DAP_Connect(2) from port 3 at idle 1", 2, 1, False)
+    answer("IdleClock 0 before DAP_Disconnect", bytes([0x97, 0]), ok[0x97])
+    answer("DAP_Disconnect", bytes([0x03]), bytes([0x03, 0]))
+    checks.append(("framing after DAP_Disconnect", not framing()))
+    connect("DAP_Connect(3) after DAP_Disconnect, back at idle 1", 3, 1, True)
+    answer("DAP_Connect(1) from port 3", bytes([0x02, 1]), bytes([0x02, 1]))
+    checks.append(("framing on over SWD after port 3", not framing()))
+    answer("DAP_Connect(0), the default port", bytes([0x02, 0]), bytes([0x02, 1]))
+    checks.append(("framing after DAP_Connect(0)", not framing()))
+    answer("DAP_Connect(4), which DAP_Connect refuses", bytes([0x02, 4]), bytes([0x02, 0]))
+
+    # Format kept across DAP_Disconnect and DAP_Connect: OScan2's first framed clock is one TMS packet.
+    answer("Format 10", bytes([0x95, 10]), ok[0x95])
     probe.command(bytes([0x03]))
-    answer("Format 1 while disconnected, then Format 0", bytes([0x95, 1]), ok[0x95])
-    answer("Format 0 while disconnected", bytes([0x95, 0]), ok[0x95])
-    answer("DAP_Connect(2) after Format 0 cleared the selection", bytes([0x02, 2]), bytes([0x02, 2]))
-    checks.append(("framing after Format 0 cleared the selection", not framing()))
-    probe.command(bytes([0x03]))
-    answer("Format 1 while disconnected, then DAP_Disconnect", bytes([0x95, 1]), ok[0x95])
-    answer("DAP_Disconnect while disconnected", bytes([0x03]), bytes([0x03, 0]))
-    answer("DAP_Connect(2) after DAP_Disconnect cleared the selection", bytes([0x02, 2]), bytes([0x02, 2]))
-    checks.append(("framing after DAP_Disconnect cleared the selection", not framing()))
-    probe.command(bytes([0x03]))
-    answer("Format 5 while disconnected, then a refused DAP_Connect", bytes([0x95, 5]), ok[0x95])
-    answer("DAP_Connect(3) while disconnected", bytes([0x02, 3]), bytes([0x02, 0]))
-    connect_into("DAP_Connect(2) after a refused DAP_Connect kept the selection", bytes([0x02, 2]))
-    probe.command(bytes([0x03]))
-    answer("Format 2 while disconnected, for the tracker", bytes([0x95, 2]), ok[0x95])
-    connect_into("DAP_Connect(2) into OScan2", bytes([0x02, 2]))
+    probe.command(bytes([0x97, 0]))
+    probe.command(bytes([0x02, 3]))
     probe.pin_events = []
     probe.command(bytes([0x14, 1, 0x01, 0x00]))
     events, probe.pin_events = probe.pin_events, None
     levels = [0] + [clock for _, clock, _ in events]
     n = sum(1 for a, b in zip(levels, levels[1:]) if (a, b) == (0, 1))
-    checks.append((f"OScan2 TMS 0 after connecting into it took {n} TCKC periods, wanted 1 (Run-Test/Idle)", n == 1))
-    probe.command(bytes([0x03]))
-    answer("Format 1 while disconnected, then DAP_Connect(0)", bytes([0x95, 1]), ok[0x95])
-    answer("DAP_Connect(0) to SWD uses the selection up", bytes([0x02, 0]), bytes([0x02, 1]))
-    probe.command(bytes([0x03]))
-    answer("DAP_Connect(2) after DAP_Connect(0)", bytes([0x02, 2]), bytes([0x02, 2]))
-    checks.append(("framing after the default port used the selection up", not framing()))
-    answer("Format 2, then DAP_Connect(1)", bytes([0x95, 2]), ok[0x95])
-    answer("DAP_Connect(1) while framing", bytes([0x02, 1]), bytes([0x02, 1]))
-    checks.append(("framing on over SWD", not framing()))
-    answer("DAP_Connect(2) after a connection over SWD", bytes([0x02, 2]), bytes([0x02, 2]))
-    checks.append(("framing after DAP_Connect(1) and DAP_Connect(2)", not framing()))
-    answer("Format 5, then DAP_Connect(0)", bytes([0x95, 5]), ok[0x95])
-    answer("DAP_Connect(0), the default port", bytes([0x02, 0]), bytes([0x02, 1]))
-    checks.append(("framing after DAP_Connect(0)", not framing()))
-    answer("DAP_Connect(2) after DAP_Connect(0)", bytes([0x02, 2]), bytes([0x02, 2]))
+    checks.append((f"OScan2, kept across DAP_Disconnect, framed TMS 0 in {n} TCKC periods, wanted 1", n == 1))
 
     # Leaving OScan2 or OScan6 sends no TCKC period from any state a host idles the TAP in after
     # framed clocks: Run-Test/Idle, Test-Logic-Reset, and Pause-DR, which loops on TMS 0 too.
     idle = (("Run-Test/Idle", (0,)), ("Test-Logic-Reset", (1, 1, 1)), ("Pause-DR", (1, 0, 1, 0)))
-    leaving = (("Format 0", bytes([0x95, 0])), ("DAP_Connect(2)", bytes([0x02, 2])), ("DAP_Disconnect", bytes([0x03])))
-    for value in (2, 6):
-        for state, tms in idle:
-            walk = bytes([0x14, len(tms)]) + b"".join(bytes([0x41 if bit else 0x01, 0x01]) for bit in tms)
-            for name, request in leaving:
-                probe.command(bytes([0x02, 2]))
-                answer(f"Format {value} before {name}", bytes([0x95, value]), ok[0x95])
-                answer(f"framed TMS {tms} in OScan{value}", walk, bytes([0x14, 0]))
-                quiet(f"{name} from OScan{value} in {state}", request)
+    leaving = (("Format 9", bytes([0x95, 9])), ("DAP_Connect(2)", bytes([0x02, 2])), ("DAP_Disconnect", bytes([0x03])))
+    for level in (0, 1):
+        for value in (10, 14):
+            for state, bits in idle:
+                walk = bytes([0x14, len(bits)]) + b"".join(bytes([0x41 if bit else 0x01, 0x01]) for bit in bits)
+                for name, request in leaving:
+                    probe.command(bytes([0x97, level]))
+                    probe.command(bytes([0x02, 3]))
+                    answer(f"Format {value} before {name}", bytes([0x95, value]), ok[0x95])
+                    answer(f"framed TMS {bits} in SCNFMT {value}", walk, bytes([0x14, 0]))
+                    quiet(f"{name} from SCNFMT {value} in {state} at idle {level}", request)
     probe.command(bytes([0x03]))
     for text, passed in checks:
         c.check(passed, f"cJTAG commands: {text}")
-    c.note("cJTAG commands: DAP_JTAG_Format of the values offered, selecting while disconnected and "
-           "changing a live JTAG connection at once, each accepted connection using the selection up and "
-           "DAP_Connect(2) into one with no TCKC rise, a refused DAP_Connect changing nothing, no TCKC period on "
-           "leaving OScan2 or OScan6 from Run-Test/Idle, Test-Logic-Reset or Pause-DR, DAP_JTAG_Escape's "
-           "refusals, raw DAP_SWJ_Sequence while framing")
+    c.note("cJTAG commands: DAP_JTAG_Format of SCNFMT 9, 10, 13 and 14 anywhere and kept, DAP_JTAG_IdleClock "
+           "anywhere and reset by DAP_Disconnect, DAP_Connect(3) and live changes with TCK at the idle level and "
+           "no pulse, refusals moving nothing, no TCKC period on leaving OScan2 or OScan6 from Run-Test/Idle, "
+           "Test-Logic-Reset or Pause-DR at either level, DAP_JTAG_Escape's refusals and low ending, raw "
+           "DAP_SWJ_Sequence while framing")
 
 
 def check_identity(c: Checker, elf: str, code_lab: bool) -> None:
@@ -535,12 +519,12 @@ def check_identity(c: Checker, elf: str, code_lab: bool) -> None:
     build = reply[9 : 9 + length].decode("ascii", "replace")
     if magic != b"CJTAG":
         c.problems.append(f"vendor 0x82 magic is {magic!r}, wanted b'CJTAG'")
-    if version != 9:
-        c.problems.append(f"vendor 0x82 format version is {version}, wanted 9")
-    # The plain board, format 4 to 6's formats cleared, then the extended capabilities. A host finds
-    # the cJTAG formats by trying them with DAP_JTAG_Format.
+    if version != 10:
+        c.problems.append(f"vendor 0x82 format version is {version}, wanted 10")
+    # The plain board, format 4 to 6's formats cleared, the extended capabilities, then the port-3 scan
+    # formats: SCNFMT 9, 10, 13 and 14.
     tail = reply[9 + length :]
-    want = bytes([0]) + bytes(4) + bytes(4)
+    want = bytes([0]) + bytes(4) + bytes(4) + (0x6600).to_bytes(4, "little")
     if tail != want:
         c.problems.append(f"vendor 0x82 ends {tail.hex()!r}, wanted the plain board's {want.hex()}")
     # Bits 0 and 4 are what hosts that know only vendor 0x83 frame by.

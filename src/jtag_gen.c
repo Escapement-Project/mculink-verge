@@ -386,7 +386,7 @@ GEN_PATH static uint32_t insn(enum slot slot, uint32_t k, const struct block* b,
 
 /** Block `k`, or past the last block only what is left of the earlier clocks: their samples and
  * the folding in. */
-GEN_PATH static void emit_block(struct gen_emitter* e, const struct block* b, uint32_t k, bool two_pin) {
+GEN_PATH static void emit_block(struct gen_emitter* e, const struct block* b, uint32_t k, bool two_pin, bool rest_high) {
     uint32_t now = 0U;
     for (uint32_t i = 0U; i < b->n; i++) {
         const enum slot slot = (enum slot)b->at[i].slot;
@@ -395,9 +395,9 @@ GEN_PATH static void emit_block(struct gen_emitter* e, const struct block* b, ui
             const bool sample_left = (slot == S_SAMPLE) && (k - b->lag < b->blocks);
             const bool consume_left = (slot == S_CONSUME) && (k - b->consume_lag < b->blocks);
             // The fall that ends the last TDO packet, and the take-back after it, are a frame's
-            // own, and cJTAG owes them once more.
+            // own, and cJTAG owes them once more where TCKC rests low.
             const bool two_pin_tail =
-                two_pin && (k == b->blocks) && (b->at[i].cycle <= 2U) && (slot != S_NTDI);
+                two_pin && !rest_high && (k == b->blocks) && (b->at[i].cycle <= 2U) && (slot != S_NTDI);
             if (!sample_left && !consume_left && !two_pin_tail) {
                 continue;
             }
@@ -419,7 +419,17 @@ GEN_PATH static void patch_const(struct gen_emitter* e, uint32_t at, uint32_t rd
     }
 }
 
-GEN_PATH static bool emit_scan(struct gen_emitter* e, const struct block* b, bool two_pin) {
+/** The fall that ends the last call's last packet, then the take-back: DAP_Connect(3) and a TDO
+ * packet leave TMSC let go. Where TCKC is low already, the fall makes no edge. The target samples a
+ * TMS packet on that fall, so the caller owes a quarter period before the next TMSC store. */
+GEN_PATH static void two_pin_entry(struct gen_emitter* e, uint32_t one, uint32_t pin, uint32_t txen, uint32_t port) {
+    gen_emit(e, t_str(one, port, OFF_CLR));
+    gen_emit(e, t_str(pin, port, OFF_DIRSET));
+    gen_emit(e, t_str(txen, port, OFF_SET));
+}
+
+GEN_PATH static bool emit_scan(struct gen_emitter* e, const struct block* b, bool two_pin, bool rest_high,
+                               uint32_t period) {
     if (b->blocks == 0U) {
         return false;
     }
@@ -434,6 +444,10 @@ GEN_PATH static bool emit_scan(struct gen_emitter* e, const struct block* b, boo
         gen_load_const(e, R_TXEN, TXEN);
         gen_emit(e, t_mov_imm(R_PIN, TMSC));
         gen_emit(e, t_bic(R_DATA, R_ONE, R_TDI, T_LSL, 0U));
+        if (rest_high) {
+            two_pin_entry(e, R_ONE, R_PIN, R_TXEN, R_PORT);
+            gen_delay(e, quarter(period));
+        }
     } else {
         gen_emit(e, t_mov_imm(R_PIN, TDI));
         // TMS for the whole call, while TCK is still high from the last clock, as ARM sets it.
@@ -466,7 +480,7 @@ GEN_PATH static bool emit_scan(struct gen_emitter* e, const struct block* b, boo
 
     const uint32_t first = e->pos;
     for (uint32_t k = 0U; k < b->blocks; k++) {
-        emit_block(e, b, k, two_pin);
+        emit_block(e, b, k, two_pin, rest_high);
         if ((k == 0U) && !e->failed) {
             patch_const(e, size_at, R_SAMPLE, 4U * (e->pos - first));
         }
@@ -474,7 +488,11 @@ GEN_PATH static bool emit_scan(struct gen_emitter* e, const struct block* b, boo
     const uint32_t size = e->pos - first;
     patch_const(e, entry_at, R_ENTRY, JTAG_GEN_BASE + 4U * first + 1U);
     for (uint32_t k = b->blocks; k <= b->blocks + b->consume_lag; k++) {
-        emit_block(e, b, k, two_pin);
+        emit_block(e, b, k, two_pin, rest_high);
+    }
+    if (!two_pin && !rest_high) {
+        // After the last clock's sample: TDO holds its bit until this fall.
+        gen_emit(e, t_str(R_ONE, R_PORT, OFF_CLR));
     }
     if ((size % b->blocks) != 0U) {
         return false; // the blocks are not all one size, and the entry would miss them
@@ -495,9 +513,9 @@ GEN_PATH static bool emit_scan(struct gen_emitter* e, const struct block* b, boo
 
 /** OScan2's frames outside Shift: blocks of one packet, a fall, the TMS store and a rise, entered
  * as emit_scan's are. Nothing is released, so nothing runs masked: an interrupt only lengthens a
- * phase. The first block's fall finds TCKC already low; the last packet's fall comes after the
- * blocks, so the function leaves TCKC low. */
-GEN_PATH static bool emit_tms(struct gen_emitter* e, uint32_t period) {
+ * phase. The first block's fall finds TCKC already low. Where TCKC rests low the last packet's fall
+ * comes after the blocks; where it rests high the next call makes it. */
+GEN_PATH static bool emit_tms(struct gen_emitter* e, uint32_t period, bool rest_high) {
     const uint32_t low = period == 3U ? 2U : period / 2U;
     const uint32_t high = period - low;
     const uint32_t q = quarter(period);
@@ -508,6 +526,11 @@ GEN_PATH static bool emit_tms(struct gen_emitter* e, uint32_t period) {
     gen_load_const(e, R_PORT, PORT_BASE);
     gen_emit(e, t_mov_imm(R_ONE, TCK));
     gen_emit(e, t_rsb_imm(R_SKIP, R_SKIP, BLOCKS));
+    gen_load_const(e, R_TXEN, TXEN);
+    gen_emit(e, t_mov_imm(R_PIN, TMSC));
+    // At both idle levels: TCKC can still be high where the level changed to 0 since the last call.
+    // Each block's TMS store comes a quarter after its own fall, which covers the wait.
+    two_pin_entry(e, R_ONE, R_PIN, R_TXEN, R_PORT);
     const uint32_t entry_at = e->pos;
     gen_load_const(e, R_ENTRY, 0x10001U);
     const uint32_t size_at = e->pos;
@@ -530,10 +553,12 @@ GEN_PATH static bool emit_tms(struct gen_emitter* e, uint32_t period) {
         return false;
     }
     patch_const(e, entry_at, R_ENTRY, JTAG_GEN_BASE + 4U * first + 1U);
-    gen_emit(e, t_str(R_ONE, R_PORT, OFF_CLR));
-    // The target samples the last packet on this fall, and whatever the caller clocks next may
-    // start with a store.
-    gen_delay(e, q);
+    if (!rest_high) {
+        gen_emit(e, t_str(R_ONE, R_PORT, OFF_CLR));
+        // The target samples the last packet on this fall, and whatever the caller clocks next may
+        // start with a store.
+        gen_delay(e, q);
+    }
     gen_load_const(e, R_TDI, 0xFFFFFFFFU);
     gen_emit(e, t_pop(0x8FF0U)); // r4-r11, pc
     gen_resolve(e);
@@ -1180,6 +1205,7 @@ struct build_cfg {
     bool oscan5; // nTDI and TDO alone in Shift, leaving it by an EOT escape: OScan5 and OScan6
     bool oscan6; // and a PAD packet in the first frame after entering Shift
     uint32_t period, latency, stall, before, after, idle;
+    bool rest_high; // TCK rests high after a call (DAP_JTAG_IdleClock 1)
     bool earliest; // scans: every sample as early as the latency allows, to measure it
     bool loop;     // transfers: the data bits as a loop, which is smaller and takes the same cycles
 };
@@ -1320,6 +1346,10 @@ static __attribute__((noinline)) bool emit_xfer(struct gen_emitter* e, const str
         gen_emit(e, t_mov_imm(X_ZERO, 0U));
         gen_emit(e, t_bic(X_DATA, X_ONE, 3U, T_LSL, 0U)); // the caller's TDI, in r3
         gen_load_const(e, X_TXEN, TXEN);
+        if (c->rest_high) {
+            two_pin_entry(e, X_ONE, X_PIN, X_TXEN, X_PORT);
+            gen_delay(e, quarter(p));
+        }
     } else {
         gen_emit(e, t_mov_imm(X_PIN, TDI));
         gen_emit(e, t_lsl(X_DATA, 3U, TDI_PIN));
@@ -1376,12 +1406,19 @@ static __attribute__((noinline)) bool emit_xfer(struct gen_emitter* e, const str
     gen_emit_branch(e, T_COND_NE, XLABEL_LOOP);
     gen_emit(e, t_mov_imm(X_ACK, DAP_TRANSFER_OK));
     if (c->two_pin) {
-        // The fall that ends the last TDO packet, as the next frame's would have.
         gen_delay(e, need);
-        slow_tail(e);
+        if (!c->rest_high) {
+            // The fall that ends the last TDO packet, as the next frame's would have.
+            slow_tail(e);
+        }
     }
     const uint32_t exit = e->pos;
-    if (c->oscan2) {
+    if (!c->two_pin && !c->rest_high) {
+        // After the last clock's whole high phase.
+        gen_delay(e, x->high);
+        gen_emit(e, t_str(X_ONE, X_PORT, OFF_CLR));
+    }
+    if (c->oscan2 && !c->rest_high) {
         // Both paths end in Run-Test/Idle on a TMS packet, which the target samples on the fall
         // slow_tail made, and whatever the caller clocks next may start with a store.
         gen_delay(e, quarter(x->p));
@@ -1425,7 +1462,7 @@ static __attribute__((noinline)) bool emit_xfer(struct gen_emitter* e, const str
     if (c->idle != 0U) {
         slow_idle(e, x, c->idle);
     }
-    if (c->two_pin) {
+    if (c->two_pin && !c->rest_high) {
         slow_tail(e);
     }
     if (x->masked) {
@@ -1442,7 +1479,7 @@ GEN_PATH static bool in_range(const struct jtag_gen_config* config) {
     return (config->period >= JTAG_GEN_PERIOD_MIN) && (config->period <= JTAG_GEN_PERIOD_MAX) &&
            (config->latency != 0U) && (config->latency <= 64U) && (config->wire <= JTAG_GEN_OSCAN6) &&
            (config->before <= 7U) && (config->after <= 7U) && (config->idle <= 255U) &&
-           (config->stall <= JTAG_GEN_STALL_MAX);
+           (config->stall <= JTAG_GEN_STALL_MAX) && (config->idle_clock <= 1U);
 }
 
 GEN_PATH static struct build_cfg decode(const struct jtag_gen_config* config) {
@@ -1458,6 +1495,7 @@ GEN_PATH static struct build_cfg decode(const struct jtag_gen_config* config) {
         .before = config->before,
         .after = config->after,
         .idle = config->idle,
+        .rest_high = config->idle_clock != 0U,
         .earliest = config->earliest != 0U,
         .loop = false,
     };
@@ -1488,11 +1526,11 @@ GEN_PATH static bool build_scans(struct gen_emitter* e, const struct build_cfg* 
         return false;
     }
     s->scan = (jtag_gen_scan_fn)entry(e);
-    if (!emit_scan(e, &b, c->two_pin)) {
+    if (!emit_scan(e, &b, c->two_pin, c->rest_high, c->period)) {
         return false;
     }
     s->tms = c->oscan2 ? (jtag_gen_scan_fn)entry(e) : nullptr;
-    if (c->oscan2 && !emit_tms(e, c->period)) {
+    if (c->oscan2 && !emit_tms(e, c->period, c->rest_high)) {
         return false;
     }
     // A JTAG clock's sample may come after the next fall, and reads its bit only while TDO holds
@@ -1509,11 +1547,11 @@ GEN_PATH static bool build_scans(struct gen_emitter* e, const struct build_cfg* 
         static struct block shift;
         static struct block eot;
         s->shift = (jtag_gen_scan_fn)entry(e);
-        if (!layout_two_pin(&shift, c->period, c->latency, c->earliest, SHAPE_SHIFT) || !emit_scan(e, &shift, true)) {
+        if (!layout_two_pin(&shift, c->period, c->latency, c->earliest, SHAPE_SHIFT) || !emit_scan(e, &shift, true, c->rest_high, c->period)) {
             return false;
         }
         s->eot = (jtag_gen_scan_fn)entry(e);
-        if (!layout_two_pin(&eot, c->period, c->latency, c->earliest, SHAPE_EOT) || !emit_scan(e, &eot, true)) {
+        if (!layout_two_pin(&eot, c->period, c->latency, c->earliest, SHAPE_EOT) || !emit_scan(e, &eot, true, c->rest_high, c->period)) {
             return false;
         }
         narrow(&s->window, &shift);
@@ -1523,7 +1561,7 @@ GEN_PATH static bool build_scans(struct gen_emitter* e, const struct build_cfg* 
         static struct block eot_pad;
         s->eot_pad = (jtag_gen_scan_fn)entry(e);
         if (!layout_two_pin(&eot_pad, c->period, c->latency, c->earliest, SHAPE_EOT_PAD) ||
-            !emit_scan(e, &eot_pad, true)) {
+            !emit_scan(e, &eot_pad, true, c->rest_high, c->period)) {
             return false;
         }
         narrow(&s->window, &eot_pad);
@@ -1634,6 +1672,7 @@ GEN_PATH __attribute__((noinline)) bool jtag_gen_build(const struct jtag_gen_con
 /* -- when to generate ------------------------------------------------------------------------- */
 
 uint32_t jtag_gen_clock_hz = DAP_DEFAULT_SWJ_CLOCK;
+uint32_t jtag_gen_idle_clock = 1U;
 struct jtag_gen_info jtag_gen_info;
 uint32_t jtag_gen_latency[2] = {JTAG_GEN_FOUR_WIRE_LATENCY_DEFAULT, JTAG_GEN_LATENCY_DEFAULT};
 jtag_gen_scan_fn jtag_gen_scan;
@@ -1721,6 +1760,7 @@ static struct jtag_gen_config host_config(uint32_t wire) {
         .after = index < count ? count - index - 1U : 0U,
         .idle = DAP_Data.transfer.idle_cycles,
         .stall = wire == JTAG_GEN_FOUR_WIRE ? gen_stall : 0U,
+        .idle_clock = jtag_gen_idle_clock,
     };
 }
 
@@ -1768,7 +1808,9 @@ static __attribute__((noinline)) bool regenerate(uint32_t wire, bool transfers) 
         entry->changed = JTAG_GEN_CHANGED_FIRST;
     } else {
         entry->changed = (gen_owner != GEN_OWNER_JTAG ? JTAG_GEN_CHANGED_OWNER : 0U) |
-                         (want.wire != built.wire ? JTAG_GEN_CHANGED_WIRE : 0U) |
+                         // The idle clock level is how the wire rests between calls.
+                         ((want.wire != built.wire) || (want.idle_clock != built.idle_clock) ? JTAG_GEN_CHANGED_WIRE
+                                                                                            : 0U) |
                          (want.period != built.period ? JTAG_GEN_CHANGED_PERIOD : 0U) |
                          (want.latency != built.latency ? JTAG_GEN_CHANGED_LATENCY : 0U) |
                          ((want.before != built.before) || (want.after != built.after) ? JTAG_GEN_CHANGED_CHAIN : 0U) |
@@ -1855,6 +1897,7 @@ struct jtag_gen_inputs {
     uint32_t idle;
     uint32_t paced;
     uint32_t stall;
+    uint32_t idle_clock;
     bool pacing;
 };
 
@@ -1865,7 +1908,7 @@ static bool seen_transfers;
 static inline bool same_inputs(const struct jtag_gen_inputs* a, const struct jtag_gen_inputs* b) {
     return (a->wire == b->wire) && (a->hz == b->hz) && (a->latency == b->latency) && (a->index == b->index) &&
            (a->count == b->count) && (a->idle == b->idle) && (a->paced == b->paced) && (a->stall == b->stall) &&
-           (a->pacing == b->pacing);
+           (a->idle_clock == b->idle_clock) && (a->pacing == b->pacing);
 }
 
 __attribute__((always_inline)) static inline bool ready(uint32_t wire, bool transfers) {
@@ -1878,6 +1921,7 @@ __attribute__((always_inline)) static inline bool ready(uint32_t wire, bool tran
         .idle = DAP_Data.transfer.idle_cycles,
         .paced = jtag_gen_paced,
         .stall = gen_stall,
+        .idle_clock = jtag_gen_idle_clock,
         .pacing = jtag_gen_pacing,
     };
     if (seen_once && (gen_owner == GEN_OWNER_JTAG) && same_inputs(&now, &seen) && (seen_transfers || !transfers)) {

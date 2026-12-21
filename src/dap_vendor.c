@@ -48,6 +48,8 @@
  *                                     bits 3–4: SPI and I2C; bit 5: calibrated energy fields;
  *                                     bit 6: DIO on Verge Aux; bit 7: markers; bit 8: capture
  *                                     identities; bit 9: the range setting; bit 10: DIO streams
+ *     [17+n]  port-3 scan formats     u32 LE, format 10 on: bit n for SCNFMT n, as the proposal's
+ *                                     DAP_Info 0xF2; 0 where the probe has no cJTAG
  *
  * A host checks the magic to know it is us, the flags to know what it may use, and the build
  * string to know which image it is talking to. The capability flags are what makes this worth
@@ -72,12 +74,16 @@
  *
  * Format 9 changes no field: it says vendor 0x84, 0x8C and 0x93 and 0x90 modes 5 and 6 are gone,
  * 0x87 answers only in a CODE_LAB build, and every capture stream's header is format 4.
+ *
+ * Format 10 is revision 0.4 of the cJTAG proposal: DAP_Connect(3), ID_VENDOR_JTAG_FORMAT taking SCNFMT
+ * values on any connection and keeping them, and ID_VENDOR_JTAG_IDLE_CLOCK. It appends the port-3
+ * scan formats, which a host reads instead of trying each format.
  */
 #define CJTAG_INFO_MAGIC "CJTAG"
-#define CJTAG_INFO_VERSION 9U
+#define CJTAG_INFO_VERSION 10U
 /// The id, the magic, the version, the flags, the length, the board, the old formats and extended
 /// capabilities, around the build string. A v1 HID report holds 64 bytes.
-#define CJTAG_INFO_FIXED 18U
+#define CJTAG_INFO_FIXED 22U
 static_assert(CJTAG_INFO_FIXED + sizeof(FIRMWARE_VERSION) - 1U <= DAP_SHARED_HID_REPORT_SIZE,
                "the build string pushes vendor 0x82's last fields out of a HID report");
 
@@ -151,29 +157,30 @@ static uint32_t info_command(const uint8_t* request, uint8_t* response) {
                               (dio_available() ? CJTAG_EXT_CAP_DIO_AUX : 0U) |
                               ((dio_available() && !dap_shared.energy_available) ? CJTAG_EXT_CAP_DIO_STREAM : 0U);
     out = put_u32_le(out, extended);
+    out = put_u32_le(out, (board_kind != BOARD_KIND_ON_BOARD) ? CJTAG_FORMATS : 0U);
     return (uint32_t)(out - response);
 }
 
 static uint32_t jtag_format_command(const uint8_t* request, uint8_t* response) {
-    // An on-board MCU-Link has no cJTAG, but takes 0 as every probe that reports the commands does.
-    response[1] =
-        (((board_kind != BOARD_KIND_ON_BOARD) || (request[1] == CJTAG_SELECT_JTAG)) && cJTAG_Select(request[1]))
-            ? DAP_OK
-            : DAP_ERROR;
+    // An on-board MCU-Link has no cJTAG: its map of formats is empty.
+    response[1] = ((board_kind != BOARD_KIND_ON_BOARD) && cJTAG_Select(request[1])) ? DAP_OK : DAP_ERROR;
 #ifdef GENERATED_WIRE
-    // The wire changed: generate for it now rather than in the next command.
-    if ((response[1] == DAP_OK) && (DAP_Data.debug_port == DAP_PORT_JTAG)) {
+    // Port 3's wire changed: generate for it now rather than in the next command.
+    if ((response[1] == DAP_OK) && cJTAG_Active()) {
         (void)jtag_gen_ready(jtag_gen_wire());
     }
 #endif
     return 2U;
 }
 
+static uint32_t jtag_idle_clock_command(const uint8_t* request, uint8_t* response) {
+    response[1] = cJTAG_SetIdleClock(request[1]) ? DAP_OK : DAP_ERROR;
+    return 2U;
+}
+
 static uint32_t jtag_escape_command(const uint8_t* request, uint8_t* response) {
-    // Two or more edges from level 0 or 1, on a JTAG connection in any format: the host picks the
-    // context.
-    if ((board_kind == BOARD_KIND_ON_BOARD) || (DAP_Data.debug_port != DAP_PORT_JTAG) || (request[1] < 2U) ||
-        (request[2] > 1U)) {
+    // Two or more edges from level 0 or 1, on port 2 or 3: the host picks the context.
+    if ((board_kind == BOARD_KIND_ON_BOARD) || !cJTAG_Connected() || (request[1] < 2U) || (request[2] > 1U)) {
         response[1] = DAP_ERROR;
     } else {
         cJTAG_Escape(request[1], request[2]);
@@ -229,6 +236,8 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t* request, uint8_t* response) {
         return jtag_format_command(request, response);
     case ID_VENDOR_JTAG_ESCAPE:
         return jtag_escape_command(request, response);
+    case ID_VENDOR_JTAG_IDLE_CLOCK:
+        return jtag_idle_clock_command(request, response);
     default:
         // DAP_ProcessCommand hands this return value straight back to the host, so an id we
         // do not answer has to say so itself. A host that got its own id back would read

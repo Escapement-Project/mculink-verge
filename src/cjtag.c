@@ -6,9 +6,10 @@
 #include "cjtag.h"
 #include "hot.h"
 #include "jtag_dp.h"
+#include "jtag_gen.h"
 
-static bool active;
-static uint8_t selected = CJTAG_SELECT_JTAG; // DAP_JTAG_Format's value while disconnected
+static bool active;      // connected on port 3
+bool cjtag_raw_pending;
 static uint8_t format = CJTAG_OSCAN1;
 static uint8_t tap = CJTAG_TAP_IDLE;
 static bool last_shift;  // the frame before the last one clocked was in a Shift state
@@ -16,13 +17,11 @@ static bool entered;     // the last frame clocked was a Shift state's first
 
 bool cJTAG_Active(void) { return active; }
 
+bool cJTAG_Connected(void) { return DAP_Data.debug_port == DAP_PORT_JTAG; }
+
 uint32_t cJTAG_Format(void) { return format; }
 
-uint32_t cJTAG_Take(void) {
-    const uint32_t value = selected;
-    selected = CJTAG_SELECT_JTAG;
-    return value;
-}
+uint32_t cJTAG_IdleClock(void) { return jtag_gen_idle_clock; }
 
 COMMAND_PATH uint32_t cJTAG_Tap(void) { return tap; }
 
@@ -66,103 +65,145 @@ COMMAND_PATH bool cJTAG_TapEntered(void) { return entered; }
  * clock delay comes short: Set_Clock_Delay takes the port write out of the half period, and ARM's
  * loop runs a cycle short on its last pass, so at 10 MHz it gave 2 cycles where a quarter is 4. */
 #define CJTAG_QUARTER() PIN_DELAY_SLOW((DAP_Data.clock_delay + 3U) / 2U)
-
-bool cJTAG_Enter(uint32_t scan_format, uint32_t tap_state) {
-    if ((scan_format >= 32U) || ((CJTAG_FORMATS & (1UL << scan_format)) == 0U) || (tap_state >= CJTAG_TAP_STATES)) {
-        return false;
-    }
-    PIN_SWCLK_TCK_CLR();
-    PIN_SWDIO_OUT_ENABLE();
-    format = (uint8_t)scan_format;
-    tap = (uint8_t)tap_state;
-    jgen_RestateTdi();
-    // A host that leaves the TAP in a Shift state was clocking it there.
-    last_shift = cJTAG_TapShift();
-    active = true;
-    return true;
-}
+/** At least a whole period of the clock the host set, however long: the count and the clock are the
+ * host's, and with them how long TCKC stays high. A half period is up to three passes of ARM's loop a
+ * clock delay and two more cycles (Set_Clock_Delay), and the loop's last pass is a cycle short: two
+ * passes a clock delay came one to five cycles short with clang. */
+#define CJTAG_PERIOD() PIN_DELAY_SLOW((2U * DAP_Data.clock_delay) + 2U)
+/** At least half of that period. */
+#define CJTAG_HALF() PIN_DELAY_SLOW(DAP_Data.clock_delay + 1U)
 
 bool cJTAG_Select(uint32_t value) {
-    if ((value != CJTAG_SELECT_JTAG) && ((value >= 8U) || ((CJTAG_SELECTABLE & (1UL << value)) == 0U))) {
+    if ((value >= 32U) || ((CJTAG_FORMATS & (1UL << value)) == 0U)) {
         return false;
     }
-    if (DAP_Data.debug_port == DAP_PORT_SWD) {
-        return false;
-    }
-    if (DAP_Data.debug_port != DAP_PORT_JTAG) {
-        // Disconnected: the next DAP_Connect(2) starts in it.
-        selected = (uint8_t)value;
-        return true;
-    }
-    if (value == CJTAG_SELECT_JTAG) {
-        if (active) {
-            cJTAG_Deactivate();
-            PORT_CJTAG_TO_JTAG();
-        }
-    } else {
-        if (!active) {
-            PORT_CJTAG_FROM_JTAG();
-        }
-        (void)cJTAG_Enter(8U + value, CJTAG_TAP_IDLE);
-    }
+    format = (uint8_t)value;
+    tap = CJTAG_TAP_IDLE;
+    last_shift = false;
+    entered = false;
+    jgen_RestateTdi();
     return true;
 }
 
-void cJTAG_Deactivate(void) { active = false; }
+bool cJTAG_SetIdleClock(uint32_t level) {
+    if (level > 1U) {
+        return false;
+    }
+    jtag_gen_idle_clock = level;
+    return true;
+}
+
+/** TCK to the idle clock level: no edge where it rests there already. */
+static void tck_idle(void) {
+    if (jtag_gen_idle_clock != 0U) {
+        PIN_SWCLK_TCK_SET();
+    } else {
+        PIN_SWCLK_TCK_CLR();
+    }
+}
+
+COMMAND_PATH void cJTAG_FinishRaw(void) {
+    cjtag_raw_pending = false;
+    PIN_SWCLK_TCK_CLR();
+}
+
+void cJTAG_Connect(uint32_t port) {
+    cjtag_raw_pending = false;
+    const bool live = DAP_Data.debug_port == DAP_PORT_JTAG;
+    if (port == CJTAG_PORT) {
+        if (live && !active) {
+            PORT_CJTAG_ENTER();
+        } else if (!live) {
+            // The output latch first, so the pin is driven straight at the idle level.
+            tck_idle();
+            PORT_CJTAG_SETUP();
+        }
+        active = true;
+    } else {
+        if (live && active) {
+            PORT_CJTAG_EXIT();
+        } else if (!live) {
+            PORT_JTAG_SETUP_AT(jtag_gen_idle_clock);
+        }
+        active = false;
+    }
+    tck_idle();
+    DAP_Data.debug_port = DAP_PORT_JTAG;
+}
+
+void cJTAG_Deactivate(void) {
+    cjtag_raw_pending = false;
+    active = false;
+}
 
 void cJTAG_Disconnect(void) {
-    cJTAG_Deactivate();
-    selected = CJTAG_SELECT_JTAG;
+    cjtag_raw_pending = false;
+    active = false;
+    jtag_gen_idle_clock = 1U;
 }
-
-void cJTAG_Connect(uint32_t value) {
-    PORT_CJTAG_CONNECT();
-    DAP_Data.debug_port = DAP_PORT_JTAG;
-    (void)cJTAG_Enter(8U + value, CJTAG_TAP_IDLE);
-}
-
-/** One TMSC packet after a fall the target may sample: the level moves a quarter period after that
- * fall, and the low phase is two of them. Entered and left with the clock low, so the level only
- * ever moves in the low half of a cycle. */
-#define CJTAG_SAMPLED_PACKET(level, quarter, delay) \
-    quarter;                                        \
-    PIN_SWDIO_OUT(level);                           \
-    quarter;                                        \
-    PIN_SWCLK_TCK_SET();                            \
-    delay;                                          \
-    PIN_SWCLK_TCK_CLR()
 
 /* Paced C: every constraint below is a least time, which ARM's delay loop only lengthens, and
- * tools/jtagcheck.py holds both compilers to them at every clock. Each waits a quarter period
- * before its first store too, since the fall before may be one the target samples. */
+ * tools/jtagcheck.py holds both compilers to them at every clock. */
 
 void cJTAG_Escape(uint32_t edges, uint32_t tms) {
-    // At least a whole period of the clock the host set, however long: the count and the clock are
-    // the host's, and with them how long TCKC stays high. A half period is up to three passes of
-    // ARM's loop a clock delay and two more cycles (Set_Clock_Delay), and the loop's last pass is a
-    // cycle short: two passes a clock delay came one to five cycles short with clang.
-    const uint32_t gap = (2U * DAP_Data.clock_delay) + 2U;
-    // Conventional JTAG rests TCK high: an escape starts from TCKC low all the same.
-    PIN_SWCLK_TCK_CLR();
     uint32_t level = tms & 1U;
-    CJTAG_QUARTER();
-    PIN_SWDIO_OUT(level);
-    PIN_SWDIO_OUT_ENABLE();
-    CJTAG_QUARTER();
-    PIN_SWCLK_TCK_SET();
+    if (edges >= 8U) {
+        // A reset may cut into a packet the target drives: let go first, so it has let go too a
+        // period after the rise.
+        PIN_SWDIO_OUT_DISABLE();
+        PIN_SWCLK_TCK_CLR();
+        CJTAG_HALF();
+        PIN_SWCLK_TCK_SET();
+        CJTAG_PERIOD();
+        PIN_SWDIO_OUT(level);
+        PIN_SWDIO_OUT_ENABLE();
+    } else {
+        // The fall can be one the target samples on.
+        PIN_SWCLK_TCK_CLR();
+        CJTAG_QUARTER();
+        PIN_SWDIO_OUT(level);
+        PIN_SWDIO_OUT_ENABLE();
+        CJTAG_HALF();
+        PIN_SWCLK_TCK_SET();
+    }
     for (uint32_t i = 0U; i < edges; i++) {
-        PIN_DELAY_SLOW(gap);
+        CJTAG_PERIOD();
         level ^= 1U;
         PIN_SWDIO_OUT(level);
     }
-    PIN_DELAY_SLOW(gap);
+    CJTAG_PERIOD();
     PIN_SWCLK_TCK_CLR();
+    cjtag_raw_pending = false;
     CJTAG_QUARTER();
 }
 
 void cJTAG_Clock(uint32_t count, const uint8_t* bits) {
-    for (uint32_t i = 0U; i < count; i++) {
-        CJTAG_SAMPLED_PACKET((uint32_t)(bits[i / 8U] >> (i % 8U)) & 1U, CJTAG_QUARTER(), CJTAG_DELAY());
+    if (active) {
+        for (uint32_t i = 0U; i < count; i++) {
+            PIN_SWCLK_TCK_CLR();
+            CJTAG_QUARTER();
+            PIN_SWDIO_OUT((uint32_t)(bits[i / 8U] >> (i % 8U)) & 1U);
+            // Takes TMSC back where a TDO packet or DAP_Connect let it go.
+            PIN_SWDIO_OUT_ENABLE();
+            CJTAG_QUARTER();
+            PIN_SWCLK_TCK_SET();
+            CJTAG_DELAY();
+        }
+    } else {
+        for (uint32_t i = 0U; i < count; i++) {
+            PIN_SWCLK_TCK_CLR();
+            PIN_SWDIO_OUT((uint32_t)(bits[i / 8U] >> (i % 8U)) & 1U);
+            CJTAG_HALF();
+            PIN_SWCLK_TCK_SET();
+            CJTAG_DELAY();
+        }
     }
-    CJTAG_QUARTER();
+    if (jtag_gen_idle_clock == 0U) {
+        PIN_SWCLK_TCK_CLR();
+        if (active) {
+            CJTAG_QUARTER();
+        }
+    } else {
+        cjtag_raw_pending = !active;
+    }
 }
