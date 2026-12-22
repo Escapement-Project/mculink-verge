@@ -1782,7 +1782,9 @@ def run_ti_activation(probe: Probe, steps=TI_OSCAN1) -> None:
     level the previous one did not leave. Raw clocks change TMSC only with TCKC low.
     """
     wire = PinProgram()
-    wire.writes = []  # DAP_Connect leaves both pins high, which is what PinProgram assumes
+    # DAP_Connect rests TCK at the idle clock level and may leave TMS as the last session had it. TMSC
+    # moves with TCKC low, so neither write is an escape edge.
+    wire.writes, wire.tck, wire.tmsc = [(0, 0), (1, 1)], 0, 1
     framing = False
     # The format the probe frames in from the next time framing starts, and where the TAP is, which
     # a format other than OScan1 needs. Steps start from the reset the prefix or TI's first step does.
