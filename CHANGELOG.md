@@ -7,6 +7,8 @@ compatibility.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Changed
 
 - cJTAG follows revision 0.4 of the interface proposed for CMSIS-DAP. `DAP_Connect(3)` connects
@@ -15,6 +17,8 @@ compatibility.
   `DAP_Disconnect`; OScan1 is the default. A host that sends `0x95` with 0, 1, 2, 5 or 6, or connects
   with `DAP_Connect(2)` to frame, gets an error or plain JTAG. Vendor `0x82` reports format 10 and
   the formats `DAP_Connect(3)` frames.
+- cJTAG in verge needs verge v0.2.0. verge v0.1.1 fails a cJTAG read on this release with "The probe
+  cannot frame cJTAG in OScan1". Its SWD and JTAG reads and `verge update` still work.
 - A reset escape, 8 edges or more on vendor `0x96`, lets go of TMSC before it starts and drives the
   level a TCKC period after the rise. A shorter escape holds the level half a period before the rise.
 - Raw `DAP_SWJ_Sequence` on a JTAG connection moves TMS only while TCK is low.
@@ -83,7 +87,8 @@ compatibility.
 
 The first release.
 
-[Unreleased]: https://github.com/Escapement-Project/mculink-verge/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Escapement-Project/mculink-verge/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Escapement-Project/mculink-verge/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Escapement-Project/mculink-verge/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Escapement-Project/mculink-verge/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Escapement-Project/mculink-verge/releases/tag/v0.1.0
