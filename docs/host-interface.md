@@ -167,7 +167,9 @@ the format `0x95` set. On an on-board MCU-Link `DAP_Connect(3)` answers 0.
 
 `DAP_Connect(2)` sets up JTAG's pins with TCK driven straight at the idle clock level. Between port
 2 and port 3 on a live connection only TMS and TDI change, and TCK goes to the idle clock level: an
-edge only after an escape at level 1. `DAP_Connect(1)` and `DAP_Disconnect` end framing.
+edge only after an escape at level 1. Go from port 3 to port 2 with TCKC resting at level 0. At level
+1 the target may still be driving TMSC after its last bit, and port 2 drives TMS at once.
+`DAP_Connect(1)` and `DAP_Disconnect` end framing.
 
 `DAP_Connect`, `DAP_Disconnect`, `0x95` and `0x97` send no TCKC period of their own. In OScan2 and
 OScan6 the last frame outside Shift moves the target's TAP at the next TCKC rise, whatever drives
