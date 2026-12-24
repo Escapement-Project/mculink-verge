@@ -7,12 +7,15 @@ OScan2, OScan5 and OScan6. NXP's firmware has no cJTAG.
 
 Any CMSIS-DAP host drives SWD and JTAG, as it drives NXP's firmware.
 
-cJTAG takes a host that knows it. The host selects a scan format with vendor command `0x95` and
-connects with `DAP_Connect(3)` ([Host interface](host-interface.md#cjtag-0x95-0x96-and-0x97)), and
-the probe frames in that format from the connection on. Then the host activates the target, with
-escapes and raw bits, and switches it to the same format. `verge read --protocol cjtag` reads target memory over cJTAG, through a probe-rs
-branch that drives the commands proposed for CMSIS-DAP. No probe-rs release has cJTAG for
-CMSIS-DAP probes.
+cJTAG takes a host that knows it. [Debugging over
+cJTAG](https://github.com/Escapement-Project/verge/blob/HEAD/docs/debug-over-cjtag.md) has the wiring
+and the build of probe-rs to use: no probe-rs release has cJTAG for CMSIS-DAP probes.
+`verge read --protocol cjtag` reads target memory over cJTAG without it.
+
+A host of your own selects a scan format with vendor command `0x95` and connects with
+`DAP_Connect(3)` ([Host interface](host-interface.md#cjtag-0x95-0x96-and-0x97)), and the probe
+frames in that format from the connection on. Then the host activates the target, with escapes and
+raw bits, and switches it to the same format.
 
 ## From the clock asked for to the clock on the wire
 
