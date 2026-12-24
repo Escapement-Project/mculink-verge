@@ -21,7 +21,7 @@ The figures come from runs between 2026-11-04 and 2026-11-14, and Verge's hold f
 firmware. The cJTAG row was measured on a CC1312R1. The [measurement
 log](../MEASUREMENTS.md#where-the-limits-figures-come-from) says how each was taken, and the
 [measurements page](https://escapement-project.github.io/verge/measurements/) compares how fast
-programs load and memory reads, with NXP's firmware and a SEGGER J-Link Ultra beside Verge.
+Verge, NXP's firmware and a SEGGER J-Link Ultra read and write memory.
 
 NXP's SWD clocks stop rising at a request of 25 MHz, and there its reads weren't always right:
 probe-rs read 64 KiB of flash correctly 8 times in 10 at 25 MHz, and 9 in 10 at 50 MHz. At 10 and 20

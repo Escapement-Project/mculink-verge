@@ -14,7 +14,8 @@ evaluation board, Verge won't run on it.
 You don't need anything from this repository for that. [Install
 Verge](https://escapement-project.github.io/verge/docs/getting-started/) puts it on your probe with
 [verge](https://github.com/Escapement-Project/verge), a small program for Windows, macOS and Linux.
-One command puts NXP's firmware back if you change your mind.
+If you change your mind, one command puts NXP's firmware back, once you've installed NXP's
+LinkServer.
 
 - [What you gain and lose](https://escapement-project.github.io/verge/), and what it works with
 - [Load and debug a program](https://escapement-project.github.io/verge/docs/load-and-debug/)
