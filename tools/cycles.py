@@ -2279,7 +2279,7 @@ def check(
         with open(known_path, "w") as fh:
             fh.write("# Wires that clock faster than the host asked for, which the gate accepts."
                      " Only ARM's paths (the\n")
-            fh.write('# +armwire build) have any: README.md, "Check", says why.\n')
+            fh.write('# +armwire build) have any: TESTING.md says why.\n')
             for tag in sorted(seen_overshoot):
                 fh.write(tag + "\n")
         print(f"baseline rewritten in {baseline_dir}")

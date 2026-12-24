@@ -1,2 +1,2 @@
 # Wires that clock faster than the host asked for, which the gate accepts. Only ARM's paths (the
-# +armwire build) have any: README.md, "Check", says why.
+# +armwire build) have any: TESTING.md says why.

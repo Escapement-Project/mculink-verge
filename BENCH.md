@@ -93,7 +93,7 @@ not by reading the silkscreen. `uv run tools/dap.py j8` repeats it in twelve sec
 
 ## Failure modes
 
-README.md, "When a build misbehaves", has what each failure looks like.
+TESTING.md, "When a build misbehaves", has what each failure looks like.
 
 ## What the emulator predicts, so you can check it
 

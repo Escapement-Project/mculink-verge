@@ -2,9 +2,8 @@
 
 The Escapement Project's [contribution guide](https://github.com/Escapement-Project/.github/blob/main/CONTRIBUTING.md)
 applies here: issues, pull requests, commit messages, vendor firmware and the use of LLMs. This
-file adds three rules particular to the firmware. Before a pull request, run the gate in the
-README's [Check](README.md#check) section, inside `nix develop`: its baselines come from the
-compilers the flake pins.
+file adds three rules particular to the firmware. Before a pull request, run
+[the gate](TESTING.md) inside `nix develop`: its baselines come from the compilers the flake pins.
 
 ## Timing-critical code is assembly or generated
 
@@ -43,3 +42,12 @@ in [CHANGELOG.md](CHANGELOG.md), in the same commit. The entry goes under Added,
 Deprecated, Removed, Fixed or Security, as
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) sorts them. It says what changed for them;
 the commit says how.
+
+## Not done yet
+
+- On the Pro: the analog trace input and the LPC804 (BOARDS.md).
+- SWO over a streaming endpoint, from the ring already in USB SRAM.
+- A cheaper read-latency measurement when a host connects. On a CC1312R1 it costs a JTAG connection
+  3.4 to 5.8 ms, and a cJTAG one 2.9 to 4.5 ms.
+- The generated scan engine as a loop rather than 32 near-identical copies, which would shrink the
+  generated code at slow clocks.

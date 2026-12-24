@@ -256,7 +256,7 @@ def main() -> int:
         )
     )
     # The reference images' cJTAG frames, held to the wire rules alone: their ARM paths run phases
-    # shorter than asked (README.md, "Check"), and equiv compares levels, which a late release passes.
+    # shorter than asked (TESTING.md), and equiv compares levels, which a late release passes.
     # 1, 5 and 6 MHz are three of ARM's paced settings, each sampling a modelled target's TDO with
     # room. The fastest, 7 to 8.8 MHz, samples OScan5 and OScan6 at the window's edge under GCC, and
     # from 9.375 MHz ARM's paths, JTAG and cJTAG alike, sample it early.

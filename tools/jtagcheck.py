@@ -408,7 +408,7 @@ def main() -> int:
                          "(after an EOT escape's edges); Verge's frames let go just after the fall")
     ap.add_argument("--no-clock-rules", action="store_true",
                     help="leave out the period and phase rules, for the +armwire reference build, whose ARM paths "
-                         "run phases shorter than asked (README.md, \"Check\"); the replies, the TDO windows and "
+                         "run phases shorter than asked (TESTING.md); the replies, the TDO windows and "
                          "the cJTAG wire rules still apply")
     ap.add_argument("--idle", type=int, nargs="+", choices=[0, 1], default=[0, 1],
                     help="DAP_JTAG_IdleClock levels to run each wire at; each is also run after connecting at "
