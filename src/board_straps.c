@@ -68,9 +68,9 @@ __attribute__((noinline)) void board_read_straps(void) {
 }
 
 /** The boards this image runs on, numbered as BOARD_KIND_*, for verge: it reads this from the file
- *  before flashing and puts the image only on a board it names. An
- *  image without one is for the plain MCU-Link only. verge finds it by the magic; the link script
- *  puts it right after the vector table. Fields are only ever appended, with the format raised. */
+ *  before flashing and puts the image only on a board it names. It takes a file without one for some
+ *  other firmware. verge finds it by the magic; the link script puts it right after the vector
+ *  table. Fields are only ever appended, with the format raised. */
 typedef struct {
     uint8_t magic[8];
     uint8_t format;
