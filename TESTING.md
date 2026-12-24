@@ -62,6 +62,25 @@ for t in Release MinSizeRel; do for l in ON OFF; do
 done; done
 ```
 
+## Outside the Nix shell
+
+The gate also needs the host's gcc and clang, with lld, clang-tidy and LLVM's tools, and
+qemu-system-arm. Another compiler's images can miss the baselines without anything being wrong with
+your change.
+
+## Building it another way
+
+`-DTOOLCHAIN=clang` builds with clang: in the Nix shell, the one `VERGE_CROSS_CLANG` names, and
+elsewhere the `clang` on your path. `-DLTO=OFF` and `-DCMAKE_BUILD_TYPE=MinSizeRel` help to find out
+whether the compiler broke something. Beside the `.elf`, a build makes a `.hex` and a `.bin`.
+
+Two messages look worse than they are. CMake prints `IPO_SUPPORTED="NO"`, though link-time
+optimisation is on. The link warns that `_dvmd_tls.o` and `sbrk.o`, from the toolchain's own
+libraries, have no `.note.GNU-stack` section.
+
+Build from a git checkout. The build string comes from `git describe`, and without git it's
+`unknown`.
+
 ## The ARM reference build
 
 The transfer paths are generated at runtime, and a product image carries no other transfer path.

@@ -42,8 +42,8 @@ connection's first read fails, and when the clock changes. On a Pro that can mea
 also does so at any clock where a capture starting or stopping would change which delays it can
 handle. A measurement that contradicts itself runs again.
 
-Verge's own tools can ask for a measurement, or set the delay by hand ([Host
-interface](host-interface.md#commands-verges-own-tools-use), `0x89` and `0x8A`).
+Verge's own tools can ask for a measurement, or set the delay by hand, which the probe then never
+measures ([Host interface](host-interface.md#commands-verges-own-tools-use), `0x89` and `0x8A`).
 
 ## SWD
 
@@ -110,7 +110,7 @@ has the wire in detail.
 
 ## The serial ports
 
-Each port takes any rate up to 30 Mbaud, and the Pro's two run at 30 Mbaud at once. NXP's firmware
+The ports take rates up to 30 Mbaud, and the Pro's two run at 30 Mbaud at once. NXP's firmware
 V3.174 runs both of the Pro's ports at once without loss up to 4 Mbaud.
 
 Up to 19.2 Mbaud, a port runs from a 96 MHz clock if that comes within 3% of the rate. For any other

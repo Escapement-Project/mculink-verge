@@ -34,8 +34,8 @@ cmake -B build -G Ninja -DBOARD=mcu_link -DTOOLCHAIN=gcc .
 ninja -C build
 ```
 
-You get `build/mculink_cjtag.elf`, which runs on both the small probe and the Pro. CMake prints some
-warnings from TinyUSB on the way, and you can ignore those.
+You get `build/mculink_cjtag.elf`, which runs on both the small probe and the Pro. CMake and the
+linker print a few warnings on the way, and you can ignore those.
 
 ## Make a change you can see
 
