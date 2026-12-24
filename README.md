@@ -168,8 +168,8 @@ section is the release's notes.
 Pushing a tag that starts with `v` runs `.github/workflows/release.yml`, which publishes a release.
 It attaches three files in the layout verge, the update tool, reads: the image as an S-record, its
 checksum, and a minisign signature whose trusted comment names the file and the tag. verge's
-[Updating and
-recovery](https://github.com/Escapement-Project/verge/blob/HEAD/docs/updating.md#what-a-release-carries)
+[Where releases come
+from](https://github.com/Escapement-Project/verge/blob/HEAD/docs/command.md#where-releases-come-from)
 says what it checks. `LICENSE`, `THIRD-PARTY-NOTICES.md` and newlib's licence files go with them.
 
 Build and signing run in separate jobs, so the secret key never sits on a machine that ran code
@@ -262,11 +262,8 @@ NXP's SDK drivers (BSD-3-Clause) and newlib-nano: `THIRD-PARTY-NOTICES.md` has t
 
 For using the probe and for host authors:
 
-- [Wires and clocks](docs/wires.md): which hosts drive each wire, the clock you get for the one you
-  ask for, and how fast each wire runs beside NXP's firmware.
-- [Trace and serial ports](docs/trace-and-serial.md): SWO capture and the target's serial ports.
-- [Probes and jumpers](docs/probes.md): what each probe has, and what each jumper turns off.
-- [The Pro](docs/pro.md): the target supply, the DIO pins, the SPI and I2C bridges, and Verge Aux.
+- [Pins and jumpers](docs/probes.md): what each probe has, and what each jumper and light does.
+- [Speeds and limits](docs/wires.md): how fast each connection runs, beside NXP's firmware.
 - [Host interface](docs/host-interface.md): the vendor commands, for tools that drive the probe.
 - [cJTAG targets](docs/cjtag-targets.md): bringing a TI cJTAG target up from a host.
 

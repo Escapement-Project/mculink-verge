@@ -118,7 +118,7 @@ two-pin.
   past the next fall, and the ICEPick's from 6 to 5 past it.
 - **After a system reset TDO comes later:** a CC1312R1 measures 10 cycles on the first JTAG
   connection after one, against 7 after a pin reset. The probe measures the latency at each
-  connection, so it follows ([Wires and clocks](wires.md#jtag)).
+  connection, so it follows ([Speeds and limits](wires.md#jtag)).
 
 ## Detach
 

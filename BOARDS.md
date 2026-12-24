@@ -2,8 +2,8 @@
 
 One image runs on the standalone MCU-Link and the MCU-Link Pro. It reads the board's straps at boot
 and starts what that board has. This file has both boards' pins and straps, then the Pro's own
-pins and circuits, and what the firmware does with them. docs/pro.md says what the firmware does on
-a Pro for its user, and docs/probes.md what each feature needs.
+pins and circuits, and what the firmware does with them. docs/probes.md has what a user needs: what
+each probe has, its jumpers and its lights.
 
 ## Sources
 

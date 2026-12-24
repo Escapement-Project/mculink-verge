@@ -1,7 +1,7 @@
 # Host interface
 
-Verge speaks CMSIS-DAP, Arm's protocol between a debugger and its probe. Any host that speaks
-CMSIS-DAP, probe-rs for one, debugs through Verge unchanged. This doc is for a host that does more.
+Verge speaks CMSIS-DAP, Arm's protocol between a debugger and its probe. A host that speaks
+CMSIS-DAP needs no change to debug through Verge; probe-rs is the one we use. This doc is for a host that does more.
 It covers how to recognise Verge, the commands Verge adds to CMSIS-DAP, Verge Aux (a second USB
 interface on both probes), and the energy and DIO streams it carries.
 

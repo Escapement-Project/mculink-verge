@@ -1,68 +1,70 @@
-# Wires and clocks
+# Speeds and limits
 
-Verge speaks SWD, JTAG and cJTAG (IEEE 1149.7). It frames cJTAG in four scan formats: OScan1,
-OScan2, OScan5 and OScan6. NXP's firmware has no cJTAG.
+How fast each connection runs, and what holds it back. If you only want to debug a chip, you can
+skip this page: your debugger picks a clock and Verge does the rest.
 
-## Hosts
+## Limits
 
-Any CMSIS-DAP host drives SWD and JTAG, as it drives NXP's firmware.
+The fastest each connection runs, on Verge and on NXP's firmware V3.174:
 
-cJTAG takes a host that knows it. [Debugging over
-cJTAG](https://github.com/Escapement-Project/verge/blob/HEAD/docs/debug-over-cjtag.md) has the wiring
-and the build of probe-rs to use: no probe-rs release has cJTAG for CMSIS-DAP probes.
-`verge read --protocol cjtag` reads target memory over cJTAG without it.
+| Connection | Verge | What can slow it | NXP's firmware |
+| --- | --- | --- | --- |
+| SWD writes | 50 MHz | measuring current on the Pro: a few clocks at 37.5 MHz | 10.7 MHz |
+| SWD reads | 37.5 MHz | measuring current on the Pro: 30 MHz | 10.0 MHz |
+| JTAG | 30 MHz | a chip that answers slowly, and measuring current on the Pro | 5.4 MHz when asked for 10 MHz; fails from 12.5 MHz |
+| cJTAG | 50 MHz for each packet on the wire, which makes 7.9 MHz of JTAG clock in OScan1 and OScan2, and 9.4 MHz in OScan5 and OScan6 | a chip that answers slowly | none |
+| Serial port | 30 Mbaud | nothing | 4 Mbaud |
+| SWO | 30 Mbaud, in UART mode only | nothing | not measured |
+| USB | high speed, 512-byte packets, 3 commands queued | a full-speed port, which has 64-byte packets | 512-byte packets, 8 commands reported |
 
-A host of your own selects a scan format with vendor command `0x95` and connects with
-`DAP_Connect(3)` ([Host interface](host-interface.md#cjtag-0x95-0x96-and-0x97)), and the probe
-frames in that format from the connection on. Then the host activates the target, with escapes and
-raw bits, and switches it to the same format.
+The figures come from runs between 2026-11-04 and 2026-11-14, and Verge's hold for the current
+firmware. The cJTAG row was measured on a CC1312R1. The [measurement
+log](../MEASUREMENTS.md#where-the-limits-figures-come-from) says how each was taken, and the
+[measurements page](https://escapement-project.github.io/verge/measurements/) compares how fast
+programs load and memory reads, with NXP's firmware and a SEGGER J-Link Ultra beside Verge.
 
-## From the clock asked for to the clock on the wire
+NXP's SWD clocks stop rising at a request of 25 MHz, and there its reads weren't always right:
+probe-rs read 64 KiB of flash correctly 8 times in 10 at 25 MHz, and 9 in 10 at 50 MHz. At 10 and 20
+MHz every read was right. Queued commands failed at 50 MHz.
 
-The probe's core runs at 150 MHz, and every wire period is a whole number of its cycles. So the
-probe rounds the clock a host asks for down to the next step it can make: 30 MHz is 5 cycles, 18.75
-MHz is 8. A request above the fastest clock gets the fastest. A request below 9 Hz gets `DAP_ERROR`,
-and the clock stays as it was: its period would be more than 2^24 core cycles, longer than the
-probe's transfer code can wait.
+## The clock you get
 
-Every transfer runs on code the probe generates at runtime, for the clock and the settings in use
-([Code generation](../CODEGEN.md)).
+Every clock is a whole number of the probe's 150 MHz core cycles, so the probe rounds what you ask
+for down to the next step it can make. 30 MHz is 5 cycles, and 18.75 MHz is 8. Ask for more than the
+fastest and you get the fastest. Below 9 Hz the probe answers with an error and keeps the clock it
+had.
 
 ## When the probe measures the target
 
-The probe samples a target's reply at a fixed delay after the clock edge that asks for it: the
-target's read latency. It measures that latency on the wire before it trusts a sample position: when
-a host connects at a fast clock, when a connection's first read fails, and when the host changes the
-clock. On a board that can capture energy, a connection also measures at any clock where a capture
-starting or stopping would change which latencies the code serves. A measurement that contradicts
-itself runs again. Verge's own tools can ask for one, or pin the latency, and a pinned latency is
-never measured ([Host interface](host-interface.md#commands-verges-own-tools-use), `0x89` and
-`0x8A`).
+A chip takes a moment to answer, and at a fast clock the probe has to know how long. So it measures
+that delay on the wire before it trusts a reading: when a debugger connects at a fast clock, when a
+connection's first read fails, and when the clock changes. On a Pro that can measure current, it
+also does so at any clock where a capture starting or stopping would change which delays it can
+handle. A measurement that contradicts itself runs again.
+
+Verge's own tools can ask for a measurement, or set the delay by hand ([Host
+interface](host-interface.md#commands-verges-own-tools-use), `0x89` and `0x8A`).
 
 ## SWD
 
-A write clock takes 3 core cycles and a read clock 4. So asked for 50 MHz, a transfer's request
-and write data run at 50 MHz, and its read data at 37.5 MHz. The target's reply delay slows neither.
+A write clock takes 3 core cycles and a read clock 4. Ask for 50 MHz, and requests and written data
+run at 50 MHz while data read back runs at 37.5 MHz. How slowly the chip answers changes neither.
 
-On the Pro, energy capture slows reads. While a capture runs, a read clock takes at least 5 cycles
-(30 MHz), or 6 for some reply delays. The capture's DMA can delay the probe's read of SWDIO by two
-cycles, and a 4-cycle clock leaves no room for that. The DMA can delay a write's store too, so a few
-write clocks take 4 cycles instead of 3.
+While the Pro measures current, a read clock takes at least 5 cycles (30 MHz), or 6 for some chips,
+and a few write clocks take 4 instead of 3. The measuring shares the probe's memory bus, and can
+hold up an access by two cycles.
 
-After an acknowledge other than OK, the probe still clocks the transfer's data phase, as ARM's
-firmware does: always after a protocol error, and after WAIT or FAULT when the host has turned the
-data phase on (`DAP_SWD_Configure`). Those clocks run at 25 MHz at most. A
-[latency measurement](#when-the-probe-measures-the-target) reads at sample positions that can miss
-the acknowledge, so a recording of a connection at 50 MHz can show a few reads whose data runs at
-25 MHz.
+When a chip answers with an error, the probe still clocks the transfer's data phase, as Arm's own
+firmware does: always after a protocol error, and after WAIT or FAULT if the debugger turned that on
+(`DAP_SWD_Configure`). Those clocks run at 25 MHz at most. While the probe [measures a chip's
+delay](#when-the-probe-measures-the-target) it can miss an answer, so a recording of a connection at
+50 MHz can show a few reads at 25 MHz too.
 
 ## JTAG
 
-The probe has to sample TDO after the target drives it, so a slow target lengthens the clock. The
-probe measures that delay ([When the probe measures the target](#when-the-probe-measures-the-target)),
-and the delay sets the clock:
+The chip's delay before it drives TDO sets the clock:
 
-| the target's TDO delay, in core cycles | the clock |
+| Delay, in core cycles | The clock |
 | --- | --- |
 | up to 8 (53 ns) | 30 MHz |
 | 9 or 10 | 25 MHz |
@@ -72,78 +74,75 @@ and the delay sets the clock:
 | 14 | 13.6 MHz |
 | 15 or 16 | 12.5 MHz |
 
-Past 16 cycles, each cycle of delay adds one core cycle to the clock. A CC1312R1 measures 7 after a
+Past 16, each cycle of delay makes the clock one core cycle longer. A CC1312R1 measures 7 after a
 pin reset, and 10 right after a system reset.
 
-On the Pro, energy capture can make these clocks up to two cycles longer while it runs: its DMA can
-delay the probe's read of TDO by two cycles. At 7 cycles of delay, `DAP_Transfer` and
-`DAP_TransferBlock` keep 30 MHz with a few clocks at 25 MHz, and `DAP_JTAG_Sequence` scans at
-25 MHz. At 6 cycles both run at 25 MHz, at 8 at 21.4 MHz, and at 9 or 10 at 18.75 MHz.
+Measuring current on the Pro can make these clocks up to two cycles longer. At a delay of 7,
+`DAP_Transfer` and `DAP_TransferBlock` keep 30 MHz with a few clocks at 25 MHz, and
+`DAP_JTAG_Sequence` runs at 25 MHz. At 6 both run at 25 MHz, at 8 at 21.4 MHz, and at 9 or 10 at
+18.75 MHz.
 
 ## cJTAG
 
-The wire carries packets at up to 50 MHz, and in OScan1 three packets make one JTAG clock. The probe
-samples TDO one cycle past the delay it measures, and each cycle of delay adds one core cycle to the
-frame. A CC1312R1 measures 7 in every format, so its OScan1 frame takes 19 core cycles: 7.9 MHz of
-JTAG clock.
+[Debug over cJTAG](https://github.com/Escapement-Project/verge/blob/HEAD/docs/debug-over-cjtag.md)
+shows how to use it.
 
-The other formats send fewer packets for some clocks:
+cJTAG sends JTAG in packets over two wires, at up to 50 MHz. In OScan1, the plainest format, three
+packets make one JTAG clock. The probe samples one cycle past the delay it measures, and each cycle
+of delay makes that clock one core cycle longer. A CC1312R1 measures 7 in every format, so its
+OScan1 clock takes 19 core cycles, or 7.9 MHz.
 
-- **OScan2** sends a clock outside Shift-DR and Shift-IR as a single packet. `tools/dap.py`, a host
-  in mculink-verge that drives the probe directly, reads a CC1312R1 6% faster in OScan2 than in
-  OScan1 at 12.5 MHz, 4% faster at 25 MHz, and level with it at 50 MHz.
-- **OScan5** sends a clock in Shift-DR and Shift-IR as two packets, the last of them leaving with an
-  escape. On a CC1312R1 that frame takes 16 core cycles: 9.4 MHz. dap.py reads a CC1312R1 27% faster
-  in OScan5 than in OScan1 at 12.5 MHz, 18% faster at 25 MHz and 5% faster at 50 MHz, where USB
-  starts to set the rate.
-- **OScan6** sends a clock outside Shift as one packet, and a clock in Shift as OScan5 does. On a
-  CC1312R1 it reads 10% faster than OScan5 at 12.5 MHz, and level with it from 25 MHz.
+The other formats use fewer packets for some clocks:
 
-verge connects in OScan1 unless asked for another format (`verge read --cjtag-format`). Ask only
-for a format the target has: the probe frames in the format the host selects, and neither verge nor
-probe-rs reads the target to check. The target's documentation, or its CNFG0 register, says which
-formats it has: [cJTAG targets](cjtag-targets.md#other-formats) says how to read it on TI's parts.
-We have not tried a target without the asked format. [cJTAG](../CJTAG.md) has the wire in detail.
+| Format | What it sends | Reading a CC1312R1, against OScan1 |
+| --- | --- | --- |
+| OScan2 | a clock outside Shift-DR and Shift-IR as one packet | 6% faster at 12.5 MHz, 4% at 25 MHz, level at 50 MHz |
+| OScan5 | a clock in Shift-DR and Shift-IR as two packets, the last one leaving with an escape. That takes 16 core cycles, or 9.4 MHz | 27% faster at 12.5 MHz, 18% at 25 MHz, 5% at 50 MHz, where USB starts to set the pace |
+| OScan6 | both of these | 10% faster than OScan5 at 12.5 MHz, level with it from 25 MHz |
 
-## Limits
+These figures come from `tools/dap.py`, which drives the probe directly. verge connects in OScan1
+unless you ask for another with `verge read --cjtag-format`.
 
-The table gives the fastest each transport runs, Verge beside NXP's firmware V3.174, from runs
-between 2026-11-04 and 2026-11-14. Verge's figures hold for the current firmware. The [measurement
-log](../MEASUREMENTS.md#where-the-limits-figures-come-from) says how and when each was taken.
+Ask only for a format your chip has. Neither verge nor probe-rs checks, and we haven't tried a chip
+without the one asked for. The chip's manual or its CNFG0 register says which it has, and [cJTAG
+targets](cjtag-targets.md#other-formats) shows how to read that on TI's parts. [cJTAG](../CJTAG.md)
+has the wire in detail.
 
-| Transport | Verge | Verge's rate depends on | NXP's firmware V3.174 |
-| --- | --- | --- | --- |
-| SWD writes | 50 MHz | The Pro's energy capture: a few clocks at 37.5 MHz while it runs | 10.7 MHz |
-| SWD reads | 37.5 MHz | The Pro's energy capture: 30 MHz while it runs | 10.0 MHz |
-| JTAG (reads and writes) | 30 MHz | The target's TDO delay; the Pro's energy capture | 5.4 MHz when asked for 10 MHz; fails from 12.5 MHz |
-| cJTAG (reads and writes) | 50 MHz per wire packet; per JTAG clock in Shift, 7.9 MHz in OScan1 and OScan2, 9.4 MHz in OScan5 and OScan6 | The target's TDO delay | No cJTAG |
-| Console (VCOM) | 30 Mbaud | Nothing | 4 Mbaud |
-| SWO | 30 Mbaud, UART encoding only | Nothing | Not measured |
-| USB | High speed, 512-byte packets, 3 commands held | The host's port: 64-byte packets on a full-speed one | 512-byte packets, 8 commands reported |
+## The serial ports
 
-The cJTAG row is a CC1312R1's, which measures 7 cycles of delay. NXP's SWD figures are data-bit
-rates at requests of 25 MHz and above, where they stop rising. At those requests its reads were not
-always right: probe-rs read 64 KiB of flash right 8 times in 10 at 25 MHz and 9 in 10 at 50, and
-queued commands failed at 50 MHz. At 10 and 20 MHz every read was right. NXP's JTAG clock is the
-median of an uneven one: its 5th to 95th percentile periods were 140 and 233 ns. NXP's console
-figure is the fastest both of the Pro's ports ran at once without loss. NXP's USB figures are what
-`DAP_Info` reports; how many commands its firmware holds was not measured.
+Each port takes any rate up to 30 Mbaud, and the Pro's two run at 30 Mbaud at once. NXP's firmware
+V3.174 runs both of the Pro's ports at once without loss up to 4 Mbaud.
 
-[Trace and serial ports](trace-and-serial.md) says how the console and SWO rates were reached.
-mculink-bench's [measurements page](https://escapement-project.github.io/verge/measurements/)
-compares throughput through the same probe-rs workload, on the same target, with NXP's firmware and
-a SEGGER J-Link Ultra. Its figures come through probe-rs 17beb8e80, a build of the project's fork
-with changes for speed that the probe-rs under verge does not have.
+Up to 19.2 Mbaud, a port runs from a 96 MHz clock if that comes within 3% of the rate. For any other
+rate, such as 10 Mbaud, it runs from the 150 MHz one.
+
+A port takes 7 or 8 data bits, 1 or 2 stop bits, and no, odd or even parity. The probe refuses
+anything else, and any rate neither clock can make, and keeps the settings it had. Linux doesn't
+pass the refusal on, so there the program believes it worked.
+
+The Pro's second port is on J26, at 3.3 V only.
+
+## SWO
+
+The probe reads SWO in UART mode, also called NRZ, at up to 30 Mbaud or 3 MB/s. Ask for more and you
+get 30 Mbaud. It can't read Manchester.
+
+It keeps up to 7 KiB until the debugger asks for it with `DAP_SWO_Data`. There is no streaming
+endpoint.
+
+The small probe has captured 30 Mbaud without a break. The Pro's fastest run was 24 Mbaud, with both
+its serial ports at 19.2 Mbaud. On the Pro, SWO and the I2C bridge use the same hardware, so only
+one of them works at a time.
 
 ### Past NXP's limits
 
-Some of these rates are past NXP's specifications. They passed the tests in [Trace and serial
-ports](trace-and-serial.md). The host asks for the rate, so whoever runs the probe decides whether
-to use them.
+Some of these rates are past what NXP specifies for the probe's chip. All but the last ran clean in
+our tests, but the choice is yours: the probe only uses a rate when you ask for it.
 
-| Feature | NXP's limit | Verge past it |
+| Feature | NXP's limit | What ran clean past it |
 | --- | --- | --- |
-| Console | The UART is specified to 10 Mbit/s (LPC55S6x data sheet, 7.26.3.4) | Above 10 Mbaud: 12, 16, 19.2, 21.4, 25 and 30 Mbaud ran clean |
-| Console | The UART's clock divider is specified to 100 MHz (UM11126, 4.5.49) | For a rate the 96 MHz clock cannot make within 3%, such as 10 Mbaud: 10, 21.4, 25 and 30 Mbaud ran clean with it at 150 MHz |
-| SWO | The same UART, to 10 Mbit/s | Above 10 Mbaud: 12, 16, 24 and 30 Mbaud ran clean |
-| SWO | The UART's clock divider is specified to 100 MHz (UM11126, 4.5.49) | Above 20.1 Mbaud, where nothing inside the divider's limit comes within 0.5% of the rate: 21.4, 24, 25 and 30 Mbaud ran clean with it at 107 to 150 MHz |
+| Serial port | 10 Mbit/s for the UART (LPC55S6x data sheet, 7.26.3.4) | 12, 16, 19.2, 21.4, 25 and 30 Mbaud |
+| Serial port, at a rate the 96 MHz clock can't make within 3% | 100 MHz for the UART's clock divider (UM11126, 4.5.49) | 10, 21.4, 25 and 30 Mbaud, with the divider at 150 MHz |
+| SWO | 10 Mbit/s for the same UART | 12, 16, 24 and 30 Mbaud |
+| SWO, above 20.1 Mbaud | 100 MHz for its clock divider | 21.4, 24, 25 and 30 Mbaud, with the divider at 107 to 150 MHz |
+| I2C bridge | Fast-mode Plus only on PIO0_13 and PIO0_14, which the Pro doesn't use for it (UM11126, 32.2 and 15.2) | not tried: the bridge takes up to 1 MHz |

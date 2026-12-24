@@ -2,7 +2,7 @@
 
 How the firmware is checked on real hardware: reading the target's supply, the hazards, J8's pads,
 what each failure looks like, and what the emulator predicts. MEASUREMENTS.md has what the
-bench measured. Flash and recover probes with verge (its docs/updating.md, "ISP mode");
+bench measured. Flash and recover probes with verge (its docs/command.md, "isp");
 mculink-stock-notes' `updating.md` has what the bootloader does with the ISP jumper and without it.
 BOARDS.md has both boards' pins.
 
