@@ -239,7 +239,8 @@ The board numbers are the ones Verge's identification reply uses: 0 for the stan
 for the MCU-Link Pro and 2 for an on-board MCU-Link. verge ignores board bits it does not know.
 Later formats add fields at the end, read only in the formats that define them. verge refuses two
 declarations in one image, format 0, a length under 16, and a declaration that runs past its part of
-the image. `verge inspect IMAGE` shows the record.
+the image. It also refuses a file with no declaration, unless told to flash it anyway, since nothing
+else says that a file is Verge. `verge inspect IMAGE` shows the record.
 
 ## Licence
 

@@ -23,6 +23,10 @@ Verge does not support the Pro's analog trace input.
 
 ## Jumpers
 
+The ISP jumper is J3 on the standalone MCU-Link and J4 on the MCU-Link Pro. With it fitted as you plug
+the probe in, the probe starts in its bootloader, ready for new firmware ([Updating and
+recovery](https://github.com/Escapement-Project/verge/blob/HEAD/docs/updating.md)).
+
 The function jumpers work as they do with NXP's firmware. Each turns a function off. The probe reads
 them once, as it starts, so fit or remove one with the probe unplugged.
 
