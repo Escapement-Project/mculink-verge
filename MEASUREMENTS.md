@@ -44,7 +44,15 @@ would not show.
   under 0.001% at 100,000, with the pin at 0 V or 3.3 V.
 - **The current beside it, high range held:** at the same 1.49 mA, near that range's bottom, taking
   the pin from 0 to 3.3 V lowers the reading by 2.0 uA at 25,000 and 18.5 uA at 100,000. With the
-  input off the pin's voltage moves nothing. Not measured at larger currents.
+  input off the pin's voltage moves nothing. It does not grow with the load. An LP-MSPM0L1306 with
+  its LEDs off, one on and three on, the pin toggled inside one recording and each state averaged
+  over a mains cycle, all in the 350 mA setting and to 0.5 uA:
+
+  | load | at 100,000 | at 25,000 |
+  | --- | --- | --- |
+  | 1.07 mA | -14.7 uA (1.4%) | -1.6 uA |
+  | 4.72 mA | -18.5 uA (0.4%) | -1.9 uA |
+  | 9.57 mA | -6.1 uA (0.06%) | +1.3 uA |
 - **SWD under it:** an MSPM0L1306 answered 240,000 DPIDR reads at each of 25, 37.5 and 50 MHz with
   the capture off, at 10,000 and 100,000 with the input off and on, and while a host streamed
   100,000 with the input on. None failed or came back wrong. The stream's only gaps are the 7 to
