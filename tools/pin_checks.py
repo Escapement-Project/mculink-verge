@@ -1,4 +1,5 @@
-"""The pins a vendor command drives: DIO (0x8E) and the Pro's target supply (0x8F)."""
+"""The pins a vendor command drives or reads: DIO (0x8E), the Pro's target supply (0x8F) and its analog
+input (0x86, 0x90)."""
 
 from cycles import Machine, Model, ORDINARY_GPIO, Target, symbols
 from image_support import BOARD_PRO, Checker, IOCON, shared_offsets, short_enums
@@ -334,6 +335,36 @@ def check_target_power(c: Checker, elf: str, request_slots: int) -> None:
                     f"{name}: vendor 0x8F answered {reply.hex()}, stores {stores}")
 
     c.note("target supply: Pro-only P0_8 control starts disabled; unsupported boards leave it untouched")
+
+
+def check_analog_input(c: Checker, elf: str, request_slots: int) -> None:
+    """PIO1_0, the Pro's analog input, is an analog pin there. Elsewhere the energy setup leaves it
+    alone: the plain board's J8 has it as DIO0."""
+    if "energy_monitor_init" not in symbols(elf):
+        c.problems.append("no energy_monitor_init symbol, so the analog input's setup cannot be run")
+        return
+    offset = shared_offsets(request_slots, "board", small_enums=short_enums(elf))["board"]
+    before = 0x5A5
+    for name, board in (("plain", 0), ("on-board", 2), ("Pro", BOARD_PRO)):
+        probe = Machine(elf, Target([0] * 64), restart_at=set(), model=Model())
+        probe.uc.mem_write(probe.sym["dap_shared"] + offset, bytes([board]))
+        probe.call("board_debug_pins_init")
+        probe.uc.mem_write(IOCON + 4 * 32, before.to_bytes(4, "little"))
+        outputs = []
+
+        def record(address: int, value: int) -> None:
+            register = GPIO_PORT_REGS.get((address - ORDINARY_GPIO) & ~0x7F)
+            if register in ("DIRSET", "DIRNOT") and (address & 0x7F) // 4 == 1:
+                outputs.append(value & 1)
+
+        watch_gpio_ports(probe, record)
+        probe.call("energy_monitor_init")
+        pin = int.from_bytes(probe.uc.mem_read(IOCON + 4 * 32, 4), "little")
+        # Function 0, no pull, the digital buffer off (DIGIMODE, bit 8) and the analog switch closed
+        # (ASW, bit 10; silicon revision 1B, UM11126 Table 337).
+        want = 0x400 if board == BOARD_PRO else before
+        c.check(pin == want and not any(outputs), f"{name}: PIO1_0's mode is {pin:#x}, wanted {want:#x}; driven {outputs}")
+    c.note("analog input: PIO1_0 is an analog pin on a Pro, and the energy setup leaves it alone elsewhere")
 
 
 # nRESET and the direction pin of its buffer, on the debug port (src/board_pins.h).

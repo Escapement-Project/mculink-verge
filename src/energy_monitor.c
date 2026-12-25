@@ -167,6 +167,8 @@ static void pins_init(void) {
     IOCON_PinMuxSet(IOCON, 0U, 23U, IOCON_FUNC0 | IOCON_MODE_INACT | IOCON_ANALOG_EN | IOCON_PIO_ASW_MASK);
     IOCON_PinMuxSet(IOCON, 0U, 16U, IOCON_FUNC0 | IOCON_MODE_INACT | IOCON_ANALOG_EN | IOCON_PIO_ASW_MASK);
     IOCON_PinMuxSet(IOCON, 1U, 8U, IOCON_FUNC0 | IOCON_MODE_INACT | IOCON_ANALOG_EN | IOCON_PIO_ASW_MASK);
+    // J19 pin 12, the analog input (target_sense.c, target_sense_configure_monitor).
+    IOCON_PinMuxSet(IOCON, 1U, 0U, IOCON_FUNC0 | IOCON_MODE_INACT | IOCON_ANALOG_EN | IOCON_PIO_ASW_MASK);
     IOCON_PinMuxSet(IOCON, 1U, 14U,
                     IOCON_FUNC0 | IOCON_MODE_INACT | IOCON_ANALOG_EN | IOCON_PIO_ASW_MASK);
     // ACMPVREF, tied to the 3.0 V reference. Its analog switch resets open.
@@ -185,7 +187,8 @@ static void pins_init(void) {
     pins_ready = true;
 }
 
-void energy_monitor_init(void) {
+/** Out of line, so tools/pin_checks.py can call it. */
+__attribute__((noinline)) void energy_monitor_init(void) {
     controls_init();
     pins_init();
     dap_shared.energy_accumulator_sequence = 0U;

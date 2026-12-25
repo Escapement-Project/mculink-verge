@@ -99,7 +99,7 @@ The rest of the Pro's pins, from schematic sheet 3:
 | I2C | J19 pin 6 SDA P0_4, pin 7 SCL P0_21, through a PCA9617. R94/R95 pull up the LPC side to 3.3 V; the target or fixture must pull up the J19 side to pin 14's I/O reference. SWO's UART is Flexcomm 3 too, so the two exclude each other. The host uses vendor command 0x92 |
 | energy measurement | voltage ADC0_0/CH0A on P0_23; current ADC0_8/CH0B on P0_16 and ACMP0_IN_D on PIO1_14; CURR_RANGE_SET ADC0_4 on PIO1_8; CTRL_HIGH_CURR on P0_15 (ADC0_2) and P0_30 (input); CTRL_HIGH_CURR_EN P0_17; CTRL_HIGH_CURR_DIS P0_29 (CMP0_OUT); calibration CTRL_CAL_R1 to R4 on PIO1_22, PIO1_23, PIO1_26, PIO1_29 and CTRL_CAL_DISC on PIO1_24; the comparator's ladder input ACMPVREF on PIO1_19, tied to VREF through R9 (0R) |
 | triggers | SYNC_TRIG P0_6, SYNC_LEAD P0_7 (J2), MEAS_TRIG PIO1_7 |
-| analog trace input | ANALOG_IN1, ADC0_11 on PIO1_0, behind a voltage follower |
+| analog input | J19 pin 12, ANALOG_IN1, 0 to 3.3 V (UM11673 section 4.6): halved by R58 and R59, 50K each, with C70, 1 nF, across R59, then a follower (U21, an MCP6001) into ADC0_11/CH3B on PIO1_0. That is 100K to ground, a corner at 6.4 kHz, and 6.0 V at the pin for the ADC's full scale |
 | LPC804 | reset PIO1_9, ISP enable PIO1_31, its ISP UART on Flexcomm 4: TXD PIO1_20, RXD PIO1_21 |
 
 ## What the board support does not start
