@@ -370,7 +370,8 @@ IDENTIFY_FLAGS = {2: "target sense", 3: "SWD generated", 5: "JTAG and cJTAG gene
 # cleared both and they stay reserved.
 IDENTIFY_FLAGS_BEFORE_7 = {0: "OScan1 by vendor 0x83", 4: "vendor 0x83 mode 2"}
 EXTENDED = {0: "energy capture", 2: "energy total", 3: "SPI", 4: "I2C", 5: "calibrated energy fields",
-            6: "DIO on Verge Aux", 7: "markers", 8: "capture identities", 9: "current ranges", 10: "DIO streams"}
+            6: "DIO on Verge Aux", 7: "markers", 8: "capture identities", 9: "current ranges", 10: "DIO streams",
+            11: "analog input"}
 
 
 def parse_identify(body: bytes) -> dict | None:

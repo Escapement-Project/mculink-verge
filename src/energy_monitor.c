@@ -48,6 +48,8 @@ static_assert(ENERGY_SEGMENTS == 2U, "a completion flag for each half");
  *  regardless: at 2 the request sometimes stops one result short, so a pair's last results wait in
  *  the FIFO for the next pair's and the latest reply runs a pair behind. */
 #define ENERGY_WORDS_PER_PAIR 7U
+/** With the analog input, its result and the two empty reads after it. Not measured. */
+#define ENERGY_WORDS_PER_ANALOG_PAIR (ENERGY_WORDS_PER_PAIR + 3U)
 /** CPU 0's interrupt has to integrate a segment before the next one completes, so two segment ends
  *  must not come closer together than that takes. Any 16 words span a gap between pairs. */
 #define ENERGY_SEGMENT_MIN_WORDS 16U
@@ -69,6 +71,8 @@ static uint32_t actual_rate_hz;
 /** What the next capture's start uses (`0x90` mode 14). That start takes it and leaves automatic,
  *  so a host that never asks always gets the default. */
 static uint8_t next_ranges = ENERGY_RANGES_AUTO;
+/** The same for the inputs it adds (`0x90` mode 16): ENERGY_INPUT_* bits. */
+static uint8_t next_inputs;
 /** Set by energy_monitor_start_stream for the start it makes: Verge Aux's stream begins with it. */
 static bool stream_on_start;
 static uint8_t stream_dio_mask;
@@ -435,8 +439,8 @@ static uint32_t rearm_below_na(void) {
  *  CPU 0's DMA interrupt has to integrate each segment before the next one completes, so within
  *  about 0.5 ms at the shortest: the next completion is DMA0 starting on that half again. A capture
  *  whose interrupt comes later fails (energy_integrate). */
-static uint32_t segment_words(uint32_t rate_hz) {
-    uint32_t const words_in_1_ms = (rate_hz * ENERGY_WORDS_PER_PAIR) / 1000U;
+static uint32_t segment_words(uint32_t rate_hz, uint32_t words_per_pair) {
+    uint32_t const words_in_1_ms = (rate_hz * words_per_pair) / 1000U;
     uint32_t words = ENERGY_SEGMENT_MAX_WORDS;
     while ((words > ENERGY_SEGMENT_MIN_WORDS) && (words > words_in_1_ms)) {
         words /= 2U;
@@ -461,8 +465,8 @@ static uint32_t verdict_pairs(uint32_t rate_hz) {
 }
 
 /** The backoff's longest hold: about a second of segments. */
-static uint32_t hold_max_segments(uint32_t rate_hz, uint32_t words) {
-    uint32_t const segments = (rate_hz * ENERGY_WORDS_PER_PAIR) / words;
+static uint32_t hold_max_segments(uint32_t rate_hz, uint32_t words_per_pair, uint32_t words) {
+    uint32_t const segments = (rate_hz * words_per_pair) / words;
     return segments > 1U ? segments : 1U;
 }
 
@@ -502,7 +506,7 @@ static uint32_t ring_written(void) {
 
 static bool capture_drain(void) {
     struct energy_integration* const energy = integration();
-    if (!energy_consume_until(energy, ring_written())) {
+    if (!energy_consume_until(energy, ring_written(), energy->analog)) {
         return false;
     }
     energy_accumulator_write_begin();
@@ -552,16 +556,17 @@ static uint32_t timer_rounded_rate(uint32_t rate_hz) {
 }
 
 /** The stand-in's weight and CPU 0's re-arm window, for the timer `requested_hz` starts and the
- *  averaging `rate_hz` gets (src/energy_pairs.h, src/energy_integration.c). The re-arm comes in the
+ *  pair's `averages` (src/energy_pairs.h, src/energy_integration.c). The re-arm comes in the
  *  first half of the time between a pair's end and the next trigger, which leaves the switch at
  *  least as long to settle as it had to land; a rate with under ENERGY_REARM_MIN_GAP_TICKS of it
  *  re-arms anywhere. */
-static void switch_timing(struct energy_integration* energy, uint32_t requested_hz, uint32_t rate_hz) {
+static void switch_timing(struct energy_integration* energy, uint32_t requested_hz, uint32_t averages) {
     uint32_t const ticks = timer_ticks(requested_hz);
-    uint32_t const window = target_sense_monitor_window_adck(rate_hz) * TARGET_SENSE_ADC_DIVIDER;
+    uint32_t const window = target_sense_monitor_window_adck(averages) * TARGET_SENSE_ADC_DIVIDER;
     uint64_t const weight = (((uint64_t)window << 16U) + 2U * ticks) / (4U * ticks);
     energy->switch_weight_q16 = weight < 32768U ? (uint32_t)weight : 32768U;
-    uint32_t const busy = (target_sense_monitor_pair_adck(rate_hz) + ENERGY_TRIGGER_LATENCY_ADCK) * TARGET_SENSE_ADC_DIVIDER;
+    uint32_t const busy =
+        (target_sense_monitor_pair_adck(averages) + ENERGY_TRIGGER_LATENCY_ADCK) * TARGET_SENSE_ADC_DIVIDER;
     uint32_t const gap = (2U * ticks > busy) ? (2U * ticks - busy) : 0U;
     energy->trigger_ticks = ticks;
     energy->rearm_between_pairs = gap >= ENERGY_REARM_MIN_GAP_TICKS;
@@ -657,14 +662,24 @@ static void capture_stream_begin(struct energy_integration* energy) {
         .switch_weight_q16 = energy->switch_weight_q16,
         .rearm_between_pairs = energy->rearm_between_pairs,
         .high_range_only = energy->high_range_only,
+        .analog_full_scale_mv = energy_analog_full_scale_mv(energy->analog),
     };
     energy_stream_begin(stream, &header);
 }
 
 __attribute__((noinline)) static void energy_capture_start(bool new_session) {
     struct energy_integration* const energy = integration();
+    if (new_session) {
+        energy->high_range_only = next_ranges == ENERGY_RANGES_HIGH;
+        next_ranges = ENERGY_RANGES_AUTO;
+        energy->analog = (next_inputs & ENERGY_INPUT_ANALOG) != 0U;
+        next_inputs = 0U;
+    }
     actual_rate_hz = timer_effective_rate(requested_rate_hz);
-    capture_ring_init(segment_words(actual_rate_hz));
+    target_sense_averages_t const averages =
+        target_sense_monitor_averages(2U * timer_ticks(requested_rate_hz), energy->analog);
+    uint32_t const words_per_pair = energy->analog ? ENERGY_WORDS_PER_ANALOG_PAIR : ENERGY_WORDS_PER_PAIR;
+    capture_ring_init(segment_words(actual_rate_hz, words_per_pair));
     DMA0->COMMON[0].ENABLECLR = ENERGY_DMA_MASK;
     DMA0->COMMON[0].ABORT = ENERGY_DMA_MASK;
     DMA0->COMMON[0].INTENCLR = ENERGY_DMA_MASK;
@@ -672,10 +687,6 @@ __attribute__((noinline)) static void energy_capture_start(bool new_session) {
     DMA0->COMMON[0].INTA = ENERGY_DMA_MASK;
     DMA0->COMMON[0].INTB = ENERGY_DMA_MASK;
     energy->segments_at_start = dap_shared.energy_segments;
-    if (new_session) {
-        energy->high_range_only = next_ranges == ENERGY_RANGES_HIGH;
-        next_ranges = ENERGY_RANGES_AUTO;
-    }
     hold_high_range(energy->high_range_only);
     dap_shared.energy_range_retry_pending = 0U;
     dap_shared.energy_range_retry_enabled = energy->high_range_only ? 0U : 1U;
@@ -684,7 +695,7 @@ __attribute__((noinline)) static void energy_capture_start(bool new_session) {
     energy->previous_low = !energy->high_range_only;
     energy->held = false;
     energy->previous_known = false;
-    switch_timing(energy, requested_rate_hz, actual_rate_hz);
+    switch_timing(energy, requested_rate_hz, averages.pair);
     energy->decoder.phase = ENERGY_EXPECT_VOLTAGE;
     energy->consumed_bytes = 0U;
     LPADC_DoResetFIFO0(ADC0);
@@ -699,7 +710,7 @@ __attribute__((noinline)) static void energy_capture_start(bool new_session) {
     energy->band_from_na = energy->rearm_below_na / 2U;
     energy->short_low_pairs = short_low_pairs(actual_rate_hz);
     energy->verdict_pairs = verdict_pairs(actual_rate_hz);
-    energy->hold_max_segments = hold_max_segments(actual_rate_hz, energy->segment_words);
+    energy->hold_max_segments = hold_max_segments(actual_rate_hz, words_per_pair, energy->segment_words);
     energy->hold_segments = 1U;
     energy->clean_segments = 0U;
     energy->low_pairs = 0U;
@@ -721,7 +732,7 @@ __attribute__((noinline)) static void energy_capture_start(bool new_session) {
     } else {
         energy_stream_timeline_prepare(stream, energy->decoder.sequence + 1U);
     }
-    target_sense_configure_monitor(actual_rate_hz);
+    target_sense_configure_monitor(averages);
     CLOCK_EnableClock(kCLOCK_InputMux);
     if (!inputmux_ready) {
         RESET_ReleasePeripheralReset(kMUX0_RST_SHIFT_RSTn);
@@ -961,6 +972,17 @@ energy_monitor_status_t energy_monitor_set_ranges(uint8_t ranges) {
     return ENERGY_MONITOR_OK;
 }
 
+energy_monitor_status_t energy_monitor_set_inputs(uint8_t inputs) {
+    if (!dap_shared.energy_available) {
+        return ENERGY_MONITOR_UNAVAILABLE;
+    }
+    if ((inputs & ~ENERGY_INPUT_ANALOG) != 0U) {
+        return ENERGY_MONITOR_BAD_ARGUMENT;
+    }
+    next_inputs = inputs;
+    return ENERGY_MONITOR_OK;
+}
+
 energy_monitor_status_t energy_monitor_identity(energy_capture_id_t* id, uint32_t* rate) {
     *id = (energy_capture_id_t){0};
     *rate = 0U;
@@ -1028,7 +1050,8 @@ static bool latest_decoder(struct energy_integration* energy, energy_sample_deco
         }
         for (uint32_t position = consumed; position != written; position += sizeof(uint32_t)) {
             uint32_t const index = (position / sizeof(uint32_t)) & (ring_words - 1U);
-            (void)energy_sample_feed(decoder, energy->ring[index]);
+            uint32_t const word = energy->ring[index];
+            (void)(energy->analog ? energy_sample_feed_analog(decoder, word) : energy_sample_feed(decoder, word));
         }
         uint32_t const after = ring_written();
         __DMB();
@@ -1233,6 +1256,9 @@ uint32_t energy_command(const uint8_t* request, uint8_t* response) {
     }
     case 14U:
         response[2] = (uint8_t)energy_monitor_set_ranges(request[2]);
+        return 3U;
+    case 16U:
+        response[2] = (uint8_t)energy_monitor_set_inputs(request[2]);
         return 3U;
     default:
         // Modes 10, 13 and 15 are Verge Aux's alone; mode 15's DIO mask is still part of the

@@ -284,7 +284,97 @@ static void test_backoff_verdict_across_segments(void) {
     assert(high_segment(&energy, &total, band, band, 8U));
 }
 
+/** Sample `i`'s results as a capture with the analog input leaves them. */
+static uint32_t analog_word(uint32_t i, uint32_t position) {
+    uint32_t const command = position < 2U ? 1U : position;
+    return word(command, (uint16_t)(1000U * (position + 1U) + i));
+}
+
+/** With the analog input a sample ends at its result, and keeps the range before it. */
+static void test_analog_samples(void) {
+    energy_sample_decoder_t decoder = {0};
+    for (uint32_t i = 0U; i < 3U; i++) {
+        for (uint32_t position = 0U; position < 4U; position++) {
+            assert(!energy_sample_feed_analog(&decoder, 0U));
+            // The loop count (bits 23:20) and the reserved bits 30:28 say nothing about the order.
+            uint32_t const other = i == 1U ? 0x70F00000U : 0U;
+            assert(energy_sample_feed_analog(&decoder, analog_word(i, position) | other) == (position == 3U));
+        }
+        assert(decoder.sequence == i + 1U && decoder.have_sample);
+        assert(decoder.last_voltage == 1000U + i && decoder.last_current == 2000U + i);
+        assert(decoder.last_range == 3000U + i && decoder.last_analog == 4000U + i);
+    }
+}
+
+/** One to three results in a row lost, from every position: the samples they belong to are dropped
+ *  and no sample mixes two. The next whole one counts, except after a lost current, range and analog
+ *  result: its voltage arrives where that current was due. */
+static void test_analog_lost_results(void) {
+    enum { SAMPLES = 6U, WORDS = 4U * SAMPLES };
+    for (uint32_t lost = 1U; lost <= 3U; lost++) {
+        for (uint32_t from = 0U; from + lost <= WORDS - 4U; from++) {
+            energy_sample_decoder_t decoder = {0};
+            uint32_t seen = 0U;
+            for (uint32_t i = 0U; i < WORDS; i++) {
+                if (i >= from && i < from + lost) {
+                    continue;
+                }
+                if (energy_sample_feed_analog(&decoder, analog_word(i / 4U, i % 4U))) {
+                    assert(decoder.last_voltage == 1000U + i / 4U && decoder.last_current == 2000U + i / 4U);
+                    assert(decoder.last_range == 3000U + i / 4U && decoder.last_analog == 4000U + i / 4U);
+                    seen |= 1UL << (i / 4U);
+                }
+            }
+            uint32_t hit = 0U;
+            for (uint32_t i = from; i < from + lost; i++) {
+                hit |= 1UL << (i / 4U);
+            }
+            if (lost == 3U && from % 4U == 1U) {
+                hit |= 1UL << (from / 4U + 1U);
+            }
+            assert(seen == (((1UL << SAMPLES) - 1U) & ~hit));
+        }
+    }
+}
+
+/** The analog input changes nothing in the energy: the same pairs with it and without it. */
+static void test_analog_total(void) {
+    static struct energy_integration with;
+    static struct energy_integration without;
+    energy_total_t totals[2] = {0};
+    for (uint32_t on = 0U; on < 2U; on++) {
+        struct energy_integration* const energy = on != 0U ? &with : &without;
+        energy->low_range = (energy_calibration_t){
+            .code = {0U, 65535U}, .current_na = {0U, 30U * 65535U}, .slope_na_per_code_q16 = {30U << 16U}, .count = 2U};
+        energy->high_range = (energy_calibration_t){.code = {0U, 65535U},
+                                                    .current_na = {0U, 6000U * 65535U},
+                                                    .slope_na_per_code_q16 = {6000U << 16U},
+                                                    .count = 2U};
+        energy->scale_q32 = 4194304U;
+        energy->full_scale_mv = 3300U;
+        energy->rearm_below_na = UINT32_MAX;
+        energy->calibrated = true;
+        energy->previous_low = true;
+        energy->analog = on != 0U;
+        for (uint32_t i = 0U; i < 200U; i++) {
+            feed_pair(energy, &totals[on], (uint16_t)(30000U + i), (uint16_t)(500U + 7U * i), (i / 5U) % 2U == 0U);
+            if (on != 0U) {
+                energy_consume_result(energy, word(3U, (uint16_t)(i * 321U)), &totals[on]);
+                assert(energy->decoder.last_analog == (uint16_t)(i * 321U));
+            }
+            assert(energy->decoder.sequence == i + 1U);
+        }
+        energy_flush_held(energy, &totals[on]);
+        energy_total_fold(&totals[on], energy->scale_q32);
+    }
+    assert(totals[0].pairs == 200U && totals[0].pairs == totals[1].pairs && totals[0].pj != 0U);
+    assert(totals[0].pj == totals[1].pj && totals[0].fraction_q32 == totals[1].fraction_q32);
+}
+
 int main(void) {
+    test_analog_samples();
+    test_analog_lost_results();
+    test_analog_total();
     test_range_switches();
     test_weighted_switches();
     test_backoff();

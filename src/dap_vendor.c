@@ -123,6 +123,8 @@ static_assert(CJTAG_INFO_FIXED + sizeof(FIRMWARE_VERSION) - 1U <= DAP_SHARED_HID
 #define CJTAG_EXT_CAP_ENERGY_RANGES (1U << 9)
 /// 0x90 mode 15 on Verge Aux: a DIO stream, on a board with DIO pins and no energy capture.
 #define CJTAG_EXT_CAP_DIO_STREAM (1U << 10)
+/// ID_VENDOR_ENERGY mode 16 adds the Pro's analog input to a capture, set with CJTAG_EXT_CAP_ENERGY.
+#define CJTAG_EXT_CAP_ENERGY_ANALOG (1U << 11)
 #ifdef GENERATED_WIRE
 #define CJTAG_CAPS_BUILT (CJTAG_CAP_SWD_CODEGEN | CJTAG_CAP_JTAG_CODEGEN)
 #else
@@ -151,7 +153,8 @@ static uint32_t info_command(const uint8_t* request, uint8_t* response) {
     uint32_t const extended = (dap_shared.energy_available
                                    ? CJTAG_EXT_CAP_ENERGY | CJTAG_EXT_CAP_ENERGY_CALIBRATED |
                                          CJTAG_EXT_CAP_ENERGY_ACCUMULATED | CJTAG_EXT_CAP_MARKS |
-                                         CJTAG_EXT_CAP_CAPTURE_ID | CJTAG_EXT_CAP_ENERGY_RANGES
+                                         CJTAG_EXT_CAP_CAPTURE_ID | CJTAG_EXT_CAP_ENERGY_RANGES |
+                                         CJTAG_EXT_CAP_ENERGY_ANALOG
                                    : 0U) |
                               (pro_bus_available() ? CJTAG_EXT_CAP_SPI | CJTAG_EXT_CAP_I2C : 0U) |
                               (dio_available() ? CJTAG_EXT_CAP_DIO_AUX : 0U) |

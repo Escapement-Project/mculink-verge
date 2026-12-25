@@ -91,7 +91,7 @@ def machine(elf, symbols):
 
 
 # struct energy_integration's members (src/dap_shared.h), which image.py lays out.
-INTEGRATION_FIELDS = ("high_range_only", "under_range_code", "low_range", "high_range", "scale_q32", "full_scale_mv", "rearm_below_na",
+INTEGRATION_FIELDS = ("high_range_only", "analog", "under_range_code", "low_range", "high_range", "scale_q32", "full_scale_mv", "rearm_below_na",
                       "segments_at_start",
                       "segment_words", "calibrated", "running", "consumed_bytes", "decoder", "on_high_range", "rearm_blocked",
                       "in_band", "band_from_na", "short_low_pairs", "verdict_pairs", "hold_max_segments", "hold_segments",
@@ -678,25 +678,51 @@ AVERAGE_LIMITS = ((4546, 7), (9036, 6), (17840, 5), (34786, 4), (66254, 3), (100
 # Each limit's last request and the next, and the segment sizes' boundaries.
 BOUNDARY_RATES = (1, 10, 1000, 4546, 4547, 4548, 4571, 4572, 9036, 9037, 9143, 9144, 17842, 17843, 18285, 18286,
                   34794, 34795, 36576, 36577, 66283, 66284, 73135, 73136, 100000)
+# With the analog input (0x90 mode 16): each step's last request, and the averages of the pair and of
+# the input, log2. A sample takes 28 + 32 (N + M) ADC clocks: the pair keeps its averages while one
+# analog conversion fits after it, and the input has the most that then fit.
+ANALOG_STEPS = ((2281, 7, 7), (3037, 7, 6), (3642, 7, 5), (4044, 7, 4), (4280, 7, 3), (4409, 7, 2), (4477, 7, 1),
+                (4511, 7, 0), (4546, 6, 6), (6048, 6, 5), (7245, 6, 4), (8040, 6, 3), (8507, 6, 2), (8762, 6, 1),
+                (8895, 6, 0), (9032, 5, 5), (11989, 5, 4), (14336, 5, 3), (15891, 5, 2), (16802, 5, 1), (17299, 5, 0),
+                (17825, 4, 4), (23558, 4, 3), (28074, 4, 2), (31049, 4, 1), (32786, 4, 0), (34730, 3, 3), (45523, 3, 2),
+                (53898, 3, 1), (59358, 3, 0), (66050, 2, 2), (85275, 2, 1), (99800, 2, 0), (100000, 1, 1))
+ANALOG_RATES = tuple(sorted({1, 1000, 25000, 50000, 62500} | {rate for last, _, _ in ANALOG_STEPS
+                                                             for rate in (last, last + 1) if rate <= 100000}))
 
 
-def check_command_words(c, words, average, calibration):
+def analog_averages(rate):
+    """log2 of the averages of the pair and of the analog input, for a capture asked for at `rate`."""
+    return next((pair, analog) for last, pair, analog in ANALOG_STEPS if rate <= last)
+
+
+def capture_commands(adc):
+    """Commands 1 to 3, each its CMDL and CMDH."""
+    return tuple(int.from_bytes(adc.page[at:at + 4], "little") for at in range(0x100, 0x118, 4))
+
+
+def check_command_words(c, words, average, calibration, analog=None):
+    """`analog`: log2 of the analog input's averages, or None for a capture without it."""
     tail = 0 if calibration else 2
     # Voltage and current as one dual single-ended conversion of CH0 (CMDL[CTYPE] 3), both
     # sampling for ADCK11 (CMDH[STS] 3).
     expected = (0xE0, (tail << 24) | (average << 12) | (3 << 8))
     c.check(words[:2] == expected, "ADC voltage/current channel, resolution, averaging, timing or chain changed")
     if not calibration:
-        c.check(words[2:4] == (0x82, 0), "ADC range command is not a fresh unaveraged side-A conversion")
+        c.check(words[2:4] == (0x82, 0 if analog is None else 3 << 24),
+                "ADC range command is not a fresh unaveraged side-A conversion, or its chain is wrong")
+        # The analog input alone on side B of channel 3 (CMDL[CTYPE] 1), sampling for ADCK11 as the
+        # pair does. Without it, nothing writes command 3.
+        c.check(words[4:6] == ((0, 0) if analog is None else (0xA3, analog << 12 | 3 << 8)),
+                f"ADC analog input command {[hex(word) for word in words[4:6]]}")
 
 
 def make_setup(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_syscon):
     """A factory for check_samples' fixtures: each call builds a fresh pair of machines."""
     symbols = symbols1
 
-    def setup(ranges=0):
-        """`ranges` sets 0x90 mode 14's setting for the starts: automatic (0) unless said. None
-        keeps the image's own."""
+    def setup(ranges=0, inputs=0):
+        """`ranges` sets 0x90 mode 14's setting for the starts: automatic (0) unless said. `inputs`
+        sets mode 16's. None keeps the image's own."""
         probe = dual_machine(elf0, symbols0, elf1, symbols1)
         dma = Dma(probe)
         adc = Adc(probe)
@@ -739,6 +765,8 @@ def make_setup(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_syscon)
             local("identity_initialized", 1)
         if ranges is not None:
             local("next_ranges", ranges)
+        if inputs is not None:
+            local("next_inputs", inputs)
         # What a start publishes for CPU 0: the plain board's full scale, the 350 mA setting's limit.
         # The capture is under way on the high range, which every sample here reads.
         for field, value, size in (("running", 1, 1), ("calibrated", 1, 1), ("scale_q32", FIXTURE_SCALE, 8),
@@ -796,19 +824,33 @@ def make_setup(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_syscon)
 
 
 def check_adc_commands(c, setup):
-    for rate in BOUNDARY_RATES:
-        probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
+    for on, rate in [(False, rate) for rate in BOUNDARY_RATES] + [(True, rate) for rate in ANALOG_RATES]:
+        probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup(inputs=int(on))
         local("requested_rate_hz", rate)
         c.check(capture_start(probe), "ADC configuration setup failed")
         actual = int.from_bytes(probe.uc.mem_read(probe.sym["actual_rate_hz"], 4), "little")
-        average = next(average for limit, average in AVERAGE_LIMITS if actual <= limit)
-        words = tuple(int.from_bytes(adc.page[at:at + 4], "little") for at in range(0x100, 0x118, 4))
-        check_command_words(c, words, average, False)
+        without = next(average for limit, average in AVERAGE_LIMITS if actual <= limit)
+        average, analog = analog_averages(rate) if on else (without, None)
+        what = f"{rate} pairs/s{' with the analog input' if on else ''}"
+        found = len(c.problems)
+        check_command_words(c, capture_commands(adc), average, False, analog)
+        for i in range(found, len(c.problems)):
+            c.problems[i] = f"{what}: {c.problems[i]}"
         # The pair, 27 + 32 N cycles of the ADC's PLL0 / 8 clock, fits the conversion timer's
         # period of two match intervals of PLL0, whatever rate the request rounded to.
         ticks = int.from_bytes(probe.uc.mem_read(CTIMER2_MR3, 4), "little") + 1
         c.check((27 + 32 * (1 << average)) * 8 <= 2 * ticks,
-                f"{rate} pairs/s: {1 << average} averages overrun a period of {ticks} ticks a half")
+                f"{what}: {1 << average} averages overrun a period of {ticks} ticks a half")
+        if on:
+            # The whole sample fits too. Neither side has room for twice its averages: the pair not
+            # even with one analog conversion, unless it has as many as without the input.
+            def fits(pair, extra):
+                return (28 + 32 * (pair + extra)) * 8 <= 2 * ticks
+
+            c.check(fits(1 << average, 1 << analog), f"{what}: averages {1 << average} and {1 << analog} overrun")
+            c.check(analog == 7 or not fits(1 << average, 2 << analog), f"{what}: the analog input has room for more")
+            c.check(average == without or average < without and not fits(2 << average, 1),
+                    f"{what}: the pair has {1 << average} averages, {1 << without} without the input")
         # The stand-in's weight is half the share of a period the current's conversions span, and a
         # re-arm waits for the first half of a pair's gap where that is 2 us or more (src/energy_pairs.h).
         window, busy = 32 * (1 << average) * 8, (27 + 32 * (1 << average) + 4) * 8
@@ -818,24 +860,112 @@ def check_adc_commands(c, setup):
             ("switch_weight_q16", 4), ("rearm_between_pairs", 1), ("trigger_ticks", 4), ("rearm_from_ticks", 4),
             ("rearm_until_ticks", 4)))
         c.check(timing == (weight, int(gap >= 300), ticks, busy, busy + gap // 2),
-                f"{actual} pairs/s: switch timing {timing}, against {(weight, int(gap >= 300), ticks, busy, busy + gap // 2)}")
+                f"{what}: switch timing {timing}, against {(weight, int(gap >= 300), ticks, busy, busy + gap // 2)}")
         c.check(int.from_bytes(adc.page[0xBC:0xC0], "little") == 0x01000001,
                 "ADC monitor is not hardware trigger 7 starting at command 1")
-        # About 1 ms of the ring's seven words a pair: a power of two, no longer than 1 ms and over
-        # 0.5, within 16 to 512 words.
+        # About 1 ms of the ring's seven words a pair, ten with the analog input: a power of two, no
+        # longer than 1 ms and over 0.5, within 16 to 512 words.
+        per_pair = 10 if on else 7
         segment = probe.energy.get("segment_words", 4)
         counts = [probe.energy.get("descriptors", 4, 16 * i) >> 16 & 0x3ff for i in range(2)]
         c.check(segment & (segment - 1) == 0 and 16 <= segment <= SEGMENT and
-                (segment * 1000 <= actual * 7 or segment == 16) and (segment * 2000 > actual * 7 or segment == SEGMENT) and
+                (segment * 1000 <= actual * per_pair or segment == 16) and
+                (segment * 2000 > actual * per_pair or segment == SEGMENT) and
                 counts == [segment - 1] * 2 and dma.get(0x408 + 21 * 16) >> 16 & 0x3ff == segment - 1,
-                f"{actual} pairs/s: segments of {segment} words, descriptors count {counts}")
+                f"{what}: segments of {segment} words, descriptors count {counts}")
         # The first transfer and descriptor 0 fill the ring's first half and raise INTA (bit 4); descriptor 1
         # fills the second and raises INTB (bit 5).
         flags = [dma.get(0x408 + 21 * 16) >> 4 & 3] + [probe.energy.get("descriptors", 4, 16 * i) >> 4 & 3 for i in range(2)]
-        c.check(flags == [1, 1, 2], f"{actual} pairs/s: the halves' interrupt flags are {flags}, not A, A, B")
+        # The backoff's longest hold is about a second of segments.
+        c.check(probe.energy.get("hold_max_segments", 4) == max(1, actual * per_pair // segment),
+                f"{what}: longest hold {probe.energy.get('hold_max_segments', 4)} segments")
+        c.check(flags == [1, 1, 2], f"{what}: the halves' interrupt flags are {flags}, not A, A, B")
         probe.uc.hook_del(hook)
-    c.note("ADC monitor command registers at averaging boundaries use the actual timer rate; segments hold"
-           " about 1 ms of pairs")
+    c.note("ADC monitor command registers at averaging boundaries use the actual timer rate, with the analog input"
+           " and without; segments hold about 1 ms of pairs")
+
+
+def check_input_setting(c, setup):
+    # The inputs setting (0x90 mode 16) lives as mode 14's does: off at boot, the next new start's
+    # alone, kept by a resume, changed by nothing it refuses, and kept by a start that fails.
+    def commands(adc, on):
+        average = next(average for limit, average in AVERAGE_LIMITS if FIXTURE_RATE <= limit)
+        pair, analog = analog_averages(FIXTURE_RATE) if on else (average, 0)
+        # Without the input, command 2 ends the chain, so what an earlier capture left in command 3
+        # is out of reach.
+        return capture_commands(adc)[:4 + 2 * on] == (0xE0, 2 << 24 | pair << 12 | 3 << 8, 0x82, on * (3 << 24),
+                                                      0xA3, analog << 12 | 3 << 8)[:4 + 2 * on]
+
+    for inputs in (None, 0, 1):
+        probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup(inputs=None)
+
+        def expect(on, label):
+            c.check(probe.energy.get("analog", 1) == on and commands(adc, on),
+                    f"{label}: analog {probe.energy.get('analog', 1)}, commands {[hex(w) for w in capture_commands(adc)]}")
+
+        if inputs is not None:
+            reply = probe.command(bytes([0x90, 16, inputs]))
+            c.check(reply == bytes([0x90, 0, 0]), f"inputs {inputs}: mode 16 replied {reply.hex()}")
+        for value in (2, 3, 0x80, 0xFF):
+            refused = probe.command(bytes([0x90, 16, value]))
+            c.check(refused == bytes([0x90, 0, 5]), f"mode 16 took {value:#x}: {refused.hex()}")
+        on = int(inputs == 1)
+        name = "with the analog input" if on else "without it"
+        c.check(capture_start(probe), f"{name}: start failed")
+        expect(on, name)
+        # The other setting, asked for while this capture runs, waits for the next new start.
+        c.check(probe.command(bytes([0x90, 16, 1 - on]))[2] == 0, f"{name}: mode 16 refused")
+        expect(on, f"{name}, after mode 16 asked for the other")
+        pause()
+        c.check(capture_start(probe, 0), f"{name}: resume failed")
+        expect(on, f"{name}, resumed after mode 16 asked for the other")
+        pause()
+        c.check(capture_start(probe), f"{name}: next start failed")
+        expect(1 - on, f"{name}, the next start")
+        # No mode 16 since: off.
+        pause()
+        c.check(capture_start(probe), f"{name}: the start after failed")
+        expect(0, f"{name}, the start after with no mode 16")
+        probe.uc.hook_del(hook)
+
+    probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
+    put("energy_available", 0, 1)
+    for value in (1, 2):
+        reply = probe.command(bytes([0x90, 16, value]))
+        c.check(reply == bytes([0x90, 0, 3]), f"mode 16 without energy capture replied {reply.hex()}")
+    probe.uc.hook_del(hook)
+
+    # Starts refused for their rate, their identity and their calibration, then one that runs. Every
+    # conversion here reads 0x2345, the 50 mA setting (2). The stub calibration fails.
+    probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
+    local("current_range", 2)
+    if c.check("current_calibrate" in probe.sym, "current_calibrate was inlined, so no start can fail in it"):
+        def fail(uc, at, size, data):
+            if at == probe.sym["current_calibrate"]:
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+        stub = probe.uc.hook_add(UC_HOOK_CODE, fail, begin=probe.sym["current_calibrate"],
+                                 end=probe.sym["current_calibrate"] + 1)
+        probe.uc.ctl_flush_tb()
+        counter = probe.uc.mem_read(probe.sym["capture_counter"], 8)
+        c.check(probe.command(bytes([0x90, 16, 1])) == bytes([0x90, 0, 0]), "mode 16 refused before the failing starts")
+        c.check(probe.command(bytes([0x90, 0]) + u32(0))[2] == 4, "a start at rate 0 ran")
+        c.check(probe.command(bytes([0x90, 0]) + u32(100_001))[2] == 4, "a start past the highest rate ran")
+        local("capture_counter", (1 << 64) - 1)
+        c.check(probe.command(bytes([0x90, 0]) + u32(FIXTURE_RATE))[2] == 9, "a start without an identity ran")
+        probe.uc.mem_write(probe.sym["capture_counter"], bytes(counter))
+        local("current_calibrated", 0)
+        c.check(probe.command(bytes([0x90, 0]) + u32(FIXTURE_RATE))[2] == 6, "a start without calibration ran")
+        local("current_calibrated", 1)
+        for on in (1, 0):
+            reply = probe.command(bytes([0x90, 0]) + u32(FIXTURE_RATE))
+            c.check(reply[2] == 0 and probe.energy.get("analog", 1) == on and commands(adc, on),
+                    f"start {2 - on} after the refused ones: {reply.hex()}, analog {probe.energy.get('analog', 1)}")
+        probe.uc.hook_del(stub)
+    probe.uc.hook_del(hook)
+    c.note("analog input: off by default; mode 16 is the next new start's alone, a resume keeps it and a refused"
+           " start leaves it; any other bit is refused")
 
 
 def check_range_setting(c, setup):
@@ -1106,6 +1236,33 @@ def check_pause_drains_tail(c, setup):
     total([32768, 16384])
     probe.uc.hook_del(hook)
 
+    # With the analog input: the ADC stays active until its result, so a pause at any of a sample's
+    # four results finds the rest in the FIFO, and drains them in order. A stop that cut one short
+    # leaves a sample that neither counts nor joins the next session's first.
+    for cut in range(5):
+        probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup(inputs=1)
+        c.check(capture_start(probe), "analog input: start failed")
+        sample = [result(1, 16384), result(1, 1), result(2, 0), result(3, 40000)]
+        feed([result(1, 32768), result(1, 1), result(2, 0), result(3, 50000)] + sample[:cut])
+        adc.fifo = sample[cut:]
+        adc.active_reads = 3
+        written(4 + cut)
+        pause()
+        total([32768, 16384])
+        c.check(adc.active_reads == 0 and not adc.fifo, f"analog input: a tail cut at {cut} was not drained")
+        c.check(capture_start(probe, 0), "analog input: resume failed")
+        feed([result(1, 8192), result(1, 1), result(2, 0), result(3, 30000)][:cut])
+        written(min(cut, 4))
+        pause()
+        codes = [32768, 16384] + ([8192] if cut == 4 else [])
+        total(codes)
+        c.check(capture_start(probe, 0), "analog input: second resume failed")
+        feed([result(1, 4096), result(1, 1), result(2, 0), result(3, 20000)])
+        written(4)
+        pause()
+        total(codes + [4096])
+        probe.uc.hook_del(hook)
+
 
 def check_latest_and_sense(c, setup):
     probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
@@ -1139,7 +1296,13 @@ def check_latest_and_sense(c, setup):
     # Markers, bit 7, come with the capture.
     info = probe.command(bytes([0x82]))
     extended = int.from_bytes(info[14 + info[8]:18 + info[8]], "little")
-    c.check(extended & 0b10100111 == 0b10100101, f"energy's extended capabilities {extended:#x}")
+    # The analog input, bit 11, comes with it too.
+    c.check(extended & 0b100010100111 == 0b100010100101, f"energy's extended capabilities {extended:#x}")
+    put("energy_available", 0, 1)
+    info = probe.command(bytes([0x82]))
+    without = int.from_bytes(info[14 + info[8]:18 + info[8]], "little")
+    c.check(without & 0b100110100101 == 0, f"extended capabilities without energy {without:#x}")
+    put("energy_available", 1, 1)
     total(codes)  # Reading latest must not integrate the same tail twice.
     pause()
     codes.append(49152)
@@ -1155,6 +1318,10 @@ def check_latest_and_sense(c, setup):
     c.check(restored == (0xE0, (2 << 24) | (average << 12) | (3 << 8), 0x82, 0),
             f"after a sense read, the capture's commands are {[hex(w) for w in restored]}")
     total(codes)
+    # The analog input's pin by itself, vendor 0x86 mode 1: channel 3, side B in bit 7.
+    reply = probe.command(bytes([0x86, 1, 0x83]))
+    c.check(reply[1] == 0 and adc.software_commands[-1][0] == 0xA3,
+            f"0x86 1 0x83 converted command {adc.software_commands[-1][0]:#x}, replied {reply.hex()}")
     feed([result(1, 1), result(2, 0), result(1, 32768), result(1, 1), result(2, 0)])
     written(5)
     reply = probe.command(bytes([0x90, 1]))
@@ -1165,6 +1332,23 @@ def check_latest_and_sense(c, setup):
     # The actual startup routine resets a new session only once CPU 0 has taken the state back.
     c.check(capture_start(probe), "new capture setup failed")
     total([])
+    probe.uc.hook_del(hook)
+
+    # With the analog input, a sense read gives the whole chain back, and latest's reply is as
+    # without it: a sample counts once its analog result is in.
+    probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup(inputs=1)
+    c.check(capture_start(probe), "analog input: start failed")
+    before = capture_commands(adc)
+    c.check(probe.command(bytes([0x86, 1, 0]))[1] == 0 and capture_commands(adc) == before and before[4] == 0xA3,
+            f"analog input: after a sense read the commands are {[hex(w) for w in capture_commands(adc)]}")
+    feed([result(1, 1000), result(1, 1), result(2, 0), result(3, 5), result(1, 2000), result(1, 1), result(2, 0)])
+    for words, voltage, count in ((7, 1000, 1), (8, 2000, 2)):
+        if words == 8:
+            feed([result(3, 6)], 7)
+        written(words)
+        reply = probe.command(bytes([0x90, 1]))
+        c.check(len(reply) == 21 and reply[2] == 0 and int.from_bytes(reply[3:5], "little") == voltage and
+                int.from_bytes(reply[7:11], "little") == count, f"analog input: latest after {words} words {reply.hex()}")
     probe.uc.hook_del(hook)
 
 
@@ -1777,6 +1961,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     setup = make_setup(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_syscon)
     check_adc_commands(c, setup)
     check_range_setting(c, setup)
+    check_input_setting(c, setup)
     check_published_tables(c, setup)
     check_rate_reports(c, setup)
     check_timer_clocks(c, setup)
@@ -1803,6 +1988,7 @@ def check_samples(c, elf0, elf1, symbols0, symbols1, offsets, layout, model_sysc
     c.note("energy partial/full/pending segments, FIFO tail, split tuples, Q32 carry and session resume/reset;"
            " each half's own flag, and a segment taken late, out of turn or overtaken during its read fails")
     check_stream(c, setup, result, offsets, local_symbols=symbols1)
+    check_analog_stream(c, setup)
     check_identity(c, setup)
     from energy_lifecycle import check_sequences
     check_sequences(c, setup, result, FIXTURE_RATE)
@@ -2108,6 +2294,88 @@ def check_stream(c, setup, result, offsets, local_symbols):
     c.note("energy stream: header, pairs drained by CPU 1 and integrated by CPU 0, times across a resume, a hold's"
            " record, ends at a restart, a stop and a fault, a start after a fault,"
            " mode 9 refused on CMSIS-DAP")
+
+
+def check_analog_stream(c, setup):
+    """A stream's messages with the analog input: a format 6 header and 7-byte pairs, from CPU 1's drain
+    and from CPU 0's interrupt, across a sample split between segments and a resume. The next capture,
+    without it, sends the bytes one that never had it does."""
+
+    def messages(probe):
+        written, sent = probe.energy.get("stream.written", 4), probe.energy.get("stream.sent", 4)
+        probe.energy.put("stream.sent", written, 4)
+        return [probe.energy.read_slots(probe.energy.get("stream.length", 2, 2 * (i % 16)), i % 16)
+                for i in range(sent, written)]
+
+    def start(probe, local, new_session=1):
+        probe.uc.mem_write(CTIMER4_TC, u32(0x1000))
+        local("requested_rate_hz", FIXTURE_RATE)
+        local("stream_on_start", new_session)
+        ok = capture_start(probe, new_session)
+        local("stream_on_start", 0)
+        c.check(ok, "analog stream: a start failed")
+
+    def samples(first, n, analog):
+        return [word for i in range(first, first + n)
+                for word in (result(1, 1000 + i), result(1, 2000 + i), result(2, 65535 if i % 2 else 0),
+                             *([result(3, 60000 - 7 * i)] if analog else []))]
+
+    def pairs(message, size):
+        body = message[16:]
+        count = int.from_bytes(message[14:16], "little")
+        c.check(len(body) == count * size and message[0] == 0xA0, f"analog stream: {len(message)} bytes for {count} pairs")
+        return [body[i * size:(i + 1) * size] for i in range(count)]
+
+    def pair(i, analog):
+        return struct.pack("<HHB", 1000 + i, 2000 + i, i % 2) + (struct.pack("<H", 60000 - 7 * i) if analog else b"")
+
+    def drained(probe, local, written, feed, pause, analog):
+        """A new capture's header, and the message CPU 1's drain of ten samples makes."""
+        start(probe, local)
+        feed(samples(0, 10, analog))
+        written(10 * (4 if analog else 3))
+        pause()
+        return messages(probe)
+
+    probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup()
+    plain = drained(probe, local, written, feed, pause, False)
+    probe.uc.hook_del(hook)
+    c.check([len(m) for m in plain] == [103, 16 + 50] and pairs(plain[1], 5) == [pair(i, False) for i in range(10)],
+            f"analog stream: without the input {[m[:20].hex() for m in plain]}")
+
+    probe, dma, adc, put, get, local, written, feed, pause, total, hook = setup(inputs=1)
+    got = drained(probe, local, written, feed, pause, True)
+    if c.check([len(m) for m in got] == [105, 16 + 70], f"analog stream: sent {[m[:20].hex() for m in got]}"):
+        header = got[0]
+        c.check(header[:2] == b"\xa1\x06" and header[103:] == struct.pack("<H", 6000) and header[2:103] == plain[0][2:],
+                f"analog stream: header {header.hex()}, against {plain[0].hex()}")
+        c.check(got[1][:16] == plain[1][:16] and pairs(got[1], 7) == [pair(i, True) for i in range(10)],
+                f"analog stream: drained pairs {got[1].hex()}")
+    # CPU 0's interrupt, after a resume, with no empty words: the segments' 512 words are 128 samples
+    # each, shifted by one word so that a sample spans them.
+    start(probe, local, 0)
+    size = probe.energy.get("segment_words", 4)
+    count = 3 * size // 4 - 1
+    words = [0] + samples(10, count, True) + [0] * 3
+    for index in range(3):
+        feed(words[index * size:(index + 1) * size], index * size)
+        probe.integrate()
+    written(3 * size)
+    pause()
+    got = messages(probe)
+    seen = [entry for message in got for entry in pairs(message, 7)]
+    c.check(seen == [pair(i, True) for i in range(10, 10 + count)] and max(len(m) for m in got) == 16 + 70 * 7,
+            f"analog stream: CPU 0 sent {len(seen)} of {count} pairs in messages of {[len(m) for m in got]}")
+    c.check(get("energy_accumulator_pairs", 8) == 10 + count, "analog stream: the total lost pairs")
+    # The next start, with no mode 16.
+    after = drained(probe, local, written, feed, pause, False)
+    probe.uc.hook_del(hook)
+    same = [bytes(m) for m in after]
+    if same and len(same[0]) == 103:
+        same[0] = same[0][:72] + plain[0][72:96] + same[0][96:]  # Its own identity.
+    c.check(same == plain, f"analog stream: the capture after sent {[m.hex() for m in after]}, not {[m.hex() for m in plain]}")
+    c.note("energy stream with the analog input: a format 6 header, 7-byte pairs from both cores' integration across"
+           " segments and a resume, and the capture after it as without it")
 
 
 def check_identity(c, setup):

@@ -30,6 +30,9 @@
 #define ENERGY_STREAM_MESSAGE_MAX 512U
 #define ENERGY_STREAM_PAIRS_MAX 99U
 #define ENERGY_STREAM_PAIR_BYTES 5U
+/** The same with the analog input's code after each pair (`0x90` mode 16). */
+#define ENERGY_STREAM_ANALOG_PAIRS_MAX 70U
+#define ENERGY_STREAM_ANALOG_PAIR_BYTES 7U
 /** A pair's last byte: read on the low range, and read on the high range too near the amplifier's
  *  floor to trust (`under_range_code`). */
 #define ENERGY_STREAM_PAIR_LOW 1U
@@ -38,6 +41,8 @@
 /** A capture stream's header, format 4: the capture's fields, its identity, then step 5's: weight,
  *  flags and the current before (docs/host-interface.md). */
 #define ENERGY_STREAM_HEADER_BYTES (79U + ENERGY_IDENTITY_BYTES)
+/** Format 6, a capture with the analog input: format 4's fields, then the input's full scale. */
+#define ENERGY_STREAM_ANALOG_HEADER_BYTES (ENERGY_STREAM_HEADER_BYTES + 2U)
 /** A DIO stream's header, format 5: the type, the format, the clock, the pins, their levels and the
  *  edge resolution. */
 #define ENERGY_STREAM_DIO_HEADER_BYTES 10U
@@ -75,6 +80,9 @@ static_assert((ENERGY_STREAM_SLOTS & (ENERGY_STREAM_SLOTS - 1U)) == 0U, "slots i
 static_assert((ENERGY_STREAM_EDGE_ENTRIES & (ENERGY_STREAM_EDGE_ENTRIES - 1U)) == 0U, "entries index by a mask");
 static_assert(ENERGY_STREAM_PAIRS_FIXED + ENERGY_STREAM_PAIRS_MAX * ENERGY_STREAM_PAIR_BYTES < ENERGY_STREAM_MESSAGE_MAX,
               "a pairs message fits a packet with no zero-length packet after it");
+static_assert(ENERGY_STREAM_PAIRS_FIXED + ENERGY_STREAM_ANALOG_PAIRS_MAX * ENERGY_STREAM_ANALOG_PAIR_BYTES <
+                  ENERGY_STREAM_MESSAGE_MAX,
+              "a pairs message with the analog input fits too");
 static_assert(ENERGY_STREAM_EDGES_FIXED + ENERGY_STREAM_EDGES_MAX * ENERGY_STREAM_EDGE_BYTES < ENERGY_STREAM_MESSAGE_MAX,
               "an edges message fits a packet with no zero-length packet after it");
 static_assert((ENERGY_STREAM_MARKS & (ENERGY_STREAM_MARKS - 1U)) == 0U, "marks index by a mask");
@@ -246,6 +254,8 @@ struct energy_stream {
      *  message that found the ring full keeps counting but goes nowhere. */
     uint16_t open_pairs;
     bool open_dropped;
+    /** The size of a pair in this stream's messages, which its header's format gave. */
+    uint8_t pair_bytes;
     uint64_t open_counts;
 
     volatile uint32_t written;
@@ -286,6 +296,9 @@ typedef struct {
     uint32_t previous_na;
     /** The capture holds the high range (`0x90` mode 14). */
     bool high_range_only;
+    /** The analog input's full scale at its pin (`0x90` mode 16); 0 for a capture without it. Each
+     *  pair of one with it comes through energy_stream_pair_analog. */
+    uint16_t analog_full_scale_mv;
 } energy_stream_header_t;
 
 /** A full barrier. On Arm, DMB SY by hand: gcc's fence emits DMB ISH, which Armv8-M reserves
@@ -531,11 +544,9 @@ ENERGY_STREAM_INLINE uint64_t energy_stream_time(struct energy_stream* stream, u
     return counts;
 }
 
-/** A pair, as the owner integrates it: timed here in a timed batch, and at the end of an untimed
- *  one (energy_stream_batch_begin), so a stream started mid-capture knows the time; appended while
- *  a stream runs. */
-ENERGY_STREAM_INLINE void energy_stream_pair(struct energy_stream* stream, uint32_t sequence, uint16_t voltage,
-                                             uint16_t current, uint8_t flags) {
+/** energy_stream_pair and energy_stream_pair_analog; `analog` is a constant in each. */
+ENERGY_STREAM_INLINE void energy_stream_append(struct energy_stream* stream, uint32_t sequence, uint16_t voltage,
+                                               uint16_t current, uint8_t flags, bool analog, uint16_t analog_code) {
     if (stream->untimed) {
         return;
     }
@@ -573,14 +584,32 @@ ENERGY_STREAM_INLINE void energy_stream_pair(struct energy_stream* stream, uint3
         }
     }
     if (!stream->open_dropped) {
-        uint8_t* out = stream->open_payload + stream->open_pairs * ENERGY_STREAM_PAIR_BYTES;
+        uint8_t* out = stream->open_payload +
+                       stream->open_pairs * (analog ? ENERGY_STREAM_ANALOG_PAIR_BYTES : ENERGY_STREAM_PAIR_BYTES);
         out = energy_stream_u32(out, (uint32_t)voltage | ((uint32_t)current << 16U));
-        *out = flags;
+        *out++ = flags;
+        if (analog) {
+            (void)energy_stream_u16(out, analog_code);
+        }
     }
     stream->open_pairs++;
-    if (stream->open_pairs == ENERGY_STREAM_PAIRS_MAX) {
+    if (stream->open_pairs == (analog ? ENERGY_STREAM_ANALOG_PAIRS_MAX : ENERGY_STREAM_PAIRS_MAX)) {
         energy_stream_close(stream);
     }
+}
+
+/** A pair, as the owner integrates it: timed here in a timed batch, and at the end of an untimed
+ *  one (energy_stream_batch_begin), so a stream started mid-capture knows the time; appended while
+ *  a stream runs. */
+ENERGY_STREAM_INLINE void energy_stream_pair(struct energy_stream* stream, uint32_t sequence, uint16_t voltage,
+                                             uint16_t current, uint8_t flags) {
+    energy_stream_append(stream, sequence, voltage, current, flags, false, 0U);
+}
+
+/** The same with the analog input's code, for a stream whose header gave its full scale. */
+ENERGY_STREAM_INLINE void energy_stream_pair_analog(struct energy_stream* stream, uint32_t sequence, uint16_t voltage,
+                                                    uint16_t current, uint8_t flags, uint16_t analog_code) {
+    energy_stream_append(stream, sequence, voltage, current, flags, true, analog_code);
 }
 
 /** After each batch of pairs the owner integrates, `sequence` pairs counted: an untimed batch's

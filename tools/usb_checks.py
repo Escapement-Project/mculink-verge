@@ -783,6 +783,17 @@ def check_aux_protected_attach(c, helpers, symbols0, layout):
         header = [m for m in drain(attached) if m[:1] == b"\xa1"]
         c.check(len(header) == 1 and len(header[0]) == 103 and bool(header[0][98] & 4) == held,
                 f"an attach's header with the high range {'held' if held else 'free'}: {[m.hex() for m in header]}")
+    # An attach to a capture with the analog input (0x90 mode 16) gets that capture's header: format 6,
+    # with the input's full scale after format 4's fields.
+    attached = fresh()
+    capture(attached)
+    attached.cpu0.uc.mem_write(attached.energy + layout["capture_id"], token)
+    field(attached, "analog", 1, 1)
+    arrive(attached, b"\x90\x0a\x00")
+    header = [m for m in drain(attached) if m[:1] == b"\xa1"]
+    c.check(len(header) == 1 and header[0][:2] == b"\xa1\x06" and header[0][2:103] == sent[1][2:]
+            and header[0][103:] == (6000).to_bytes(2, "little"),
+            f"an attach's header with the analog input: {[m.hex() for m in header]}")
     for candidate, result in ((stale, 8), (bytes(24), 8), (token, 0), (token, 0)):
         before = bytes(usb.cpu0.uc.mem_read(usb.energy, symbols0["energy_integration"][1]))
         arrive(usb, b"\x90\x0d" + candidate)
@@ -1177,7 +1188,7 @@ def check_usb_transport(c: Checker, elf0: str, elf1: str, slots: int, code_lab: 
     stream_shared = shared_offsets(slots, "energy_integration", "energy_available", "energy_dma_error",
                                    "energy_control_ack", small_enums=short_enums(elf0))
     stream_layout = shared_offsets(slots, "running", "setting", "full_scale_mv", "previous_low", "previous_known",
-                                   "previous_na", "switch_weight_q16", "rearm_between_pairs", "high_range_only",
+                                   "previous_na", "switch_weight_q16", "rearm_between_pairs", "high_range_only", "analog",
                                    "low_range",
                                    "high_range", "decoder", "stream.written", "stream.sent", "stream.length",
                                    "stream.active", "stream.next_sequence", "stream.period",

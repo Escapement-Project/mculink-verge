@@ -136,8 +136,9 @@ The extended capabilities:
 - **Bit 9:** the range setting, `0x90` mode 14, with the stream header's flag bit 2 and the samples'
   under-range bit.
 - **Bit 10:** [DIO streams](#dio-streams), `0x90` mode 15 on Verge Aux.
+- **Bit 11:** the [analog input](#analog-input), `0x90` mode 16, with format 6 of the stream.
 
-Bits 2, 5, 7, 8 and 9 come with bit 0. Bits 3 and 4 are set on a Pro whose J15 left USB-SIO on as
+Bits 2, 5, 7, 8, 9 and 11 come with bit 0. Bits 3 and 4 are set on a Pro whose J15 left USB-SIO on as
 it booted. Bit 6 comes with capability flag bit 6. Bit 10 comes with flag bit 6 where bit 0 is
 clear. The other bits are reserved.
 
@@ -374,6 +375,7 @@ can also send it every sample ([The energy stream](#the-energy-stream)).
 | `[0x90, 3]` | Reads the total: the energy in nJ and the samples counted |
 | `[0x90, 4, range]` | Reads the calibration points of the low range (0) or the high range (1) |
 | `[0x90, 14, ranges]` | Sets how the next start uses the current ranges: 0 switches automatically, 1 holds the high range |
+| `[0x90, 16, inputs]` | Sets what the next start measures besides the voltage and the current: bit 0 adds the analog input |
 
 Modes 8 to 13 work with capture identities, and modes 7, 9, 10, 13 and 15 control streams. Both
 are below.
@@ -448,6 +450,34 @@ moment. Holding the high range disturbs nothing, but reads small currents unreli
 marks those samples under range ([Samples](#samples-0xa0)). [Energy
 capture](https://github.com/Escapement-Project/verge/blob/HEAD/docs/energy.md#the-two-current-ranges)
 says what each costs.
+
+### Analog input
+
+The Pro can also measure the voltage on J19 pin 12, its analog input, from 0 to 3.3 V. Mode 16 adds
+it to the next capture. Bit 0 of `inputs` is the analog input. Any other bit set returns 5 (invalid
+argument) and changes nothing. The reply is `[0x90, DAP_OK, result]`.
+
+The setting works as mode 14's does. The next start that runs takes it, and the probe goes back to 0.
+A start refused for its rate, its identity or its calibration leaves it for the one after. A running
+capture keeps its inputs through every pause and resume, and mode 16 sent while it runs applies to
+the next start.
+
+Only [the energy stream](#the-energy-stream) carries the analog input: each of its samples ends with
+the input's code. Mode 1's reply does not change, and the input has no part in the energy total.
+
+The input:
+
+- loads its source with 100 kΩ, so a source of 1 kΩ reads 1% low;
+- follows signals up to about 6 kHz;
+- reads 0 V with nothing connected, the same as at 0 V;
+- may not read the last tens of millivolts above 0 V;
+- is not calibrated.
+
+The probe converts it after the sample's voltage, current and range, in the time they leave. That is
+about 29 µs after the sample's time at 25,000 samples a second, and 220 µs after at 1,000. Where they
+leave too little, the voltage and the current average half as many conversions as without the input.
+That happens just under each averaging step's limit, and at 62,500 and 100,000 samples a second
+([Boards](../BOARDS.md#accuracy-limits), "Accuracy limits").
 
 ### Calibration
 
@@ -782,12 +812,12 @@ last message says which. After a restart, a host that wants the new capture send
 ### Header: `0xa1`
 
 The first message of every stream. It holds everything a host needs to convert the samples that
-follow. It has 103 bytes.
+follow. It has 103 bytes, or 105 for a capture with the analog input.
 
 | Offset | Field |
 | --- | --- |
 | 0 | `0xa1` |
-| 1 | The stream's format, 4 |
+| 1 | The stream's format: 4, or 6 for a capture with the [analog input](#analog-input) |
 | 2 to 5 | The clock the probe times samples and edges by, in Hz, u32 |
 | 6 to 9 | The sample period, in counts of that clock, u32 |
 | 10 | The current setting the jumpers pick: 1 for 350 mA, 2 for 50 mA, 0 unknown |
@@ -805,6 +835,7 @@ follow. It has 103 bytes.
 | 96 to 97 | The range-switch weight `w`, u16, 0 to 32,768 ([Converting a sample](#converting-a-sample), step 5) |
 | 98 | Range-switch flags. Bit 0: a sample that switched down keeps its own current. Bit 1: offsets 99 to 102 hold a current. Bit 2: the capture holds the high range (`0x90` mode 14) |
 | 99 to 102 | The current through the sense resistor of the sample before the first one sent, from step 3 of [Converting a sample](#converting-a-sample), in nA, u32. 0 without flag bit 1 |
+| 103 to 104 | Format 6 only: the analog input's full scale at J19 pin 12, in mV, u16 |
 
 The capture's rate in samples a second is the clock over the period. It is rarely a whole number:
 asked for 7 samples a second, the timer runs at 6.99999987. Time samples and weigh them by the
@@ -838,8 +869,10 @@ use it to stop or end a live capture.
 | 1 | Flags. Bit 0: the capture paused before this message's first sample. Bit 1: its conversions were held. The other bits are zero |
 | 2 to 5 | The sequence number of this message's first sample, u32 |
 | 6 to 13 | The time of this message's first sample, in ns since the capture started, u64 |
-| 14 to 15 | The sample count `k`, u16, 1 to 99 |
-| 16 on | `k` samples of 5 bytes: the voltage code (u16), the current code (u16), then a byte. Its bit 0 is set on the low range. Its bit 1 is set on a high-range sample under range, whose reading is unreliable |
+| 14 to 15 | The sample count `k`, u16, 1 to 99, or 1 to 70 in format 6 |
+| 16 on | `k` samples of 5 bytes: the voltage code (u16), the current code (u16), then a byte. Its bit 0 is set on the low range. Its bit 1 is set on a high-range sample under range, whose reading is unreliable. In format 6 a sample has 7 bytes: the analog input's code (u16) follows |
+
+The analog input's voltage is `code × full scale / 65536` mV, with the full scale from the header.
 
 Sample i of a message, counting from 0, has the sequence number `first + i`. It was taken at
 `time + i × period × 1,000,000,000 / clock` ns, with the header's period and clock. Its voltage and

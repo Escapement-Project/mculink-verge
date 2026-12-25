@@ -107,14 +107,21 @@ static inline bool energy_segment_rearm(struct energy_integration* energy) {
     return rearm;
 }
 
-/** The pair `decoder` has just completed. */
-static inline void energy_consume_pair(struct energy_integration* energy, const energy_sample_decoder_t* decoder,
-                                       energy_total_t* total) {
+/** The pair `decoder` has just completed; `analog` when the capture has the analog input. Always inline: a
+ *  copy the compiler left out of line would be in flash, and CPU 0's DMA interrupt runs from SRAM. */
+__attribute__((always_inline)) static inline void energy_consume_pair(struct energy_integration* energy,
+                                                                      const energy_sample_decoder_t* decoder,
+                                                                      energy_total_t* total, bool analog) {
     bool const read_low = energy_low_range(decoder->last_range);
     uint8_t const flags = read_low ? ENERGY_STREAM_PAIR_LOW
                           : decoder->last_current < energy->under_range_code ? ENERGY_STREAM_PAIR_UNDER_RANGE
                                                                               : 0U;
-    energy_stream_pair(&energy->stream, decoder->sequence, decoder->last_voltage, decoder->last_current, flags);
+    if (analog) {
+        energy_stream_pair_analog(&energy->stream, decoder->sequence, decoder->last_voltage, decoder->last_current,
+                                  flags, decoder->last_analog);
+    } else {
+        energy_stream_pair(&energy->stream, decoder->sequence, decoder->last_voltage, decoder->last_current, flags);
+    }
     if (!energy->calibrated) {
         return;
     }
@@ -154,8 +161,9 @@ static inline void energy_consume_pair(struct energy_integration* energy, const 
 }
 
 static inline void energy_consume_result(struct energy_integration* energy, uint32_t result, energy_total_t* total) {
-    if (energy_sample_feed(&energy->decoder, result)) {
-        energy_consume_pair(energy, &energy->decoder, total);
+    if (energy->analog ? energy_sample_feed_analog(&energy->decoder, result)
+                       : energy_sample_feed(&energy->decoder, result)) {
+        energy_consume_pair(energy, &energy->decoder, total, energy->analog);
     }
 }
 

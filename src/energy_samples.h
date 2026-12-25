@@ -20,6 +20,7 @@ typedef enum : uint8_t {
     ENERGY_EXPECT_VOLTAGE,
     ENERGY_EXPECT_CURRENT,
     ENERGY_EXPECT_RANGE,
+    ENERGY_EXPECT_ANALOG,
 } energy_sample_phase_t;
 
 typedef struct {
@@ -31,6 +32,9 @@ typedef struct {
     uint16_t last_range;
     uint32_t sequence;
     bool have_sample;
+    /** With the analog input: the range of a sample still waiting for it, and the last sample's code. */
+    uint16_t range;
+    uint16_t last_analog;
 } energy_sample_decoder_t;
 
 typedef struct {
@@ -71,6 +75,27 @@ static inline bool energy_sample_feed(energy_sample_decoder_t* decoder, uint32_t
         decoder->phase = ENERGY_EXPECT_VOLTAGE;
     }
     return false;
+}
+
+/** energy_sample_feed for a capture with the analog input, whose result, command 3's, comes after the
+ *  range and ends the sample. One that comes out of turn drops the sample, as a range does. */
+static inline bool energy_sample_feed_analog(energy_sample_decoder_t* decoder, uint32_t result) {
+    uint32_t const source = (result >> 16U) & 0x8F0FU; // valid, the command and the trigger
+    if (source == 0x8207U && decoder->phase == ENERGY_EXPECT_RANGE) {
+        decoder->range = (uint16_t)result;
+        decoder->phase = ENERGY_EXPECT_ANALOG;
+        return false;
+    }
+    if (source == 0x8307U && decoder->phase == ENERGY_EXPECT_ANALOG) {
+        decoder->last_analog = (uint16_t)result;
+        decoder->phase = ENERGY_EXPECT_RANGE;
+        return energy_sample_feed(decoder, 0x82070000U | decoder->range);
+    }
+    if (source == 0x8307U) {
+        decoder->phase = ENERGY_EXPECT_VOLTAGE;
+        return false;
+    }
+    return energy_sample_feed(decoder, result);
 }
 
 static inline uint32_t energy_shunt_na(uint16_t code, const energy_calibration_t* calibration) {

@@ -89,6 +89,12 @@ int main(void) {
         assert(check(bytes, 3U, 3U, true).produced == 3U);
         check(bytes, 3U, 2U, false);
         assert(check(bytes, sizeof(bytes), 3U, true).consumed == 3U);
+        // Mode 16, a capture's inputs, is laid out the same.
+        bytes[1] = 16U;
+        prefixes(bytes, 3U, 3U);
+        assert(check(bytes, 3U, 3U, true).produced == 3U);
+        check(bytes, 3U, 2U, false);
+        assert(check(bytes, sizeof(bytes), 3U, true).consumed == 3U);
     }
     for (uint32_t capacity = 64U; capacity <= 512U; capacity += 448U) {
         prefixes((uint8_t[]){0x11, 0x80, 0x96, 0x98, 0}, 5U, capacity);

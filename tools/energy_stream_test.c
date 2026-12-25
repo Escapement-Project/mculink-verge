@@ -93,6 +93,68 @@ static void test_high_range_only_header(void) {
     assert(m != NULL && length == ENERGY_STREAM_HEADER_BYTES && m[17] == 0U && m[98] == 5U);
 }
 
+/** A capture with the analog input: format 6 is format 4's fields and the input's full scale, and
+ *  a pair is 7 bytes, 70 a message at most. The stream after it, without the input, is as before. */
+static void test_analog(void) {
+    static struct energy_stream stream;
+    static uint8_t plain[ENERGY_STREAM_HEADER_BYTES];
+    uint16_t length = 0U;
+    start(&stream, 0U, true);
+    memcpy(plain, take(&stream, &length), sizeof(plain));
+    energy_stream_header_t header = {.clock_hz = CLOCK_HZ,
+                                     .period = PERIOD,
+                                     .setting = 1U,
+                                     .full_scale_mv = 3000U,
+                                     .first_sequence = 1U,
+                                     .previous_low = true,
+                                     .low = &low,
+                                     .high = &high,
+                                     .capture_id = &test_id,
+                                     .dio_levels = 5U,
+                                     .switch_weight_q16 = 24576U,
+                                     .rearm_between_pairs = true,
+                                     .analog_full_scale_mv = 6000U};
+    reset_stream(&stream);
+    energy_stream_timeline_prepare(&stream, 1U);
+    energy_stream_begin(&stream, &header);
+    energy_stream_timeline_run(&stream, true, CLOCK_HZ, TICKS, 0U);
+    uint8_t const* m = take(&stream, &length);
+    assert(m != NULL && length == 105U && m[0] == 0xA1U && m[1] == 6U && u16(m + 103) == 6000U);
+    assert(memcmp(m + 2, plain + 2, sizeof(plain) - 2U) == 0);
+    // At 100,000 pairs a second nothing reaches 10 ms before 70 pairs.
+    stream.period = 960U;
+    energy_stream_batch_begin(&stream, 0U);
+    for (uint32_t i = 0U; i < 73U; i++) {
+        energy_stream_pair_analog(&stream, i + 1U, (uint16_t)(0x8000U + i), (uint16_t)(0x1100U + i), (uint8_t)(i % 4U),
+                                  (uint16_t)(0xF000U - i));
+    }
+    energy_stream_batch_end(&stream, 73U);
+    energy_stream_end(&stream, ENERGY_STREAM_END_STOPPED, 74U);
+    uint32_t next = 0U;
+    for (uint32_t message = 0U; message < 2U; message++) {
+        uint32_t const count = message == 0U ? 70U : 3U;
+        m = take(&stream, &length);
+        assert(m != NULL && m[0] == 0xA0U && u32(m + 2) == next + 1U && u16(m + 14) == count);
+        assert(length == 16U + 7U * count && u64(m + 6) == ns(TICKS + 960U * (uint64_t)next));
+        for (uint32_t i = 0U; i < count; i++, next++) {
+            uint8_t const* pair = m + 16U + 7U * i;
+            assert(u16(pair) == 0x8000U + next && u16(pair + 2) == 0x1100U + next && pair[4] == next % 4U);
+            assert(u16(pair + 5) == 0xF000U - next);
+        }
+    }
+    m = take(&stream, &length);
+    assert(m != NULL && m[0] == 0xA2U && take(&stream, &length) == NULL);
+
+    header.analog_full_scale_mv = 0U;
+    energy_stream_begin(&stream, &header);
+    m = take(&stream, &length);
+    assert(m != NULL && length == sizeof(plain) && memcmp(m, plain, sizeof(plain)) == 0);
+    energy_stream_pair(&stream, 74U, 1U, 2U, 0U);
+    energy_stream_end(&stream, ENERGY_STREAM_END_STOPPED, 74U);
+    m = take(&stream, &length);
+    assert(m != NULL && m[0] == 0xA0U && u16(m + 14) == 1U && length == 16U + 5U);
+}
+
 static void test_identified_header(void) {
     static struct energy_stream stream;
     reset_stream(&stream);
@@ -1235,6 +1297,7 @@ int main(void) {
     test_header();
     test_high_range_only_header();
     test_identified_header();
+    test_analog();
     test_pairs();
     test_ten_ms();
     test_holds();

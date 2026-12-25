@@ -180,6 +180,7 @@ static inline dap_packet_plan_t dap_energy_lengths(const uint8_t* p, uint32_t le
     case 10U:
     case 14U:
     case 15U:
+    case 16U:
         in = 3U;
         break;
     case 9U:
@@ -206,6 +207,7 @@ static inline dap_packet_plan_t dap_energy_lengths(const uint8_t* p, uint32_t le
     case 11U:
     case 13U:
     case 14U:
+    case 16U:
         out = 3U;
         break;
     case 3U:

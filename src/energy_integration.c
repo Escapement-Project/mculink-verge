@@ -9,9 +9,19 @@
 /** In SRAM0, CPU 0's own bank: DMA0's ring writes and the interrupt's reads stay off CPU 1's. */
 struct energy_integration energy_integration;
 
+/** A capture with the analog input has a copy of the integration to itself, so that one without it
+ *  spends a single test a segment on it. */
+__attribute__((section(".ramfunc"), noinline)) static void integrate_segment_analog(bool took_a, bool took_b) {
+    energy_integrate(&energy_integration, took_a, took_b, true);
+}
+
 /** Out of line, so tools/energy_checks.py can call it. */
 __attribute__((section(".ramfunc"), noinline)) void energy_integrate_segment(bool took_a, bool took_b) {
-    energy_integrate(&energy_integration, took_a, took_b);
+    if (energy_integration.analog) {
+        integrate_segment_analog(took_a, took_b);
+        return;
+    }
+    energy_integrate(&energy_integration, took_a, took_b, false);
 }
 
 /** Whether the converter has finished a pair and the next trigger is far enough off for the switch

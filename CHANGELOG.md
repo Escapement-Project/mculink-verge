@@ -7,6 +7,14 @@ compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- The Pro can record its analog input, J19 pin 12, beside the voltage and the current. It takes 0 to
+  3.3 V. Vendor `0x90` mode 16 adds it to the next capture, whose stream then has format 6 with 7
+  bytes a sample, and `0x82` sets extended capability bit 11. With it on, the voltage and the current
+  average half as many conversions at some rates, 62,500 and 100,000 samples a second among them.
+  Captures without it have not changed.
+
 ## [0.3.0] - 2026-12-22
 
 ### Changed

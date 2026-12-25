@@ -267,8 +267,7 @@ ENERGY_STREAM_RAMFUNC __attribute__((noinline)) void energy_stream_close(struct 
     if ((stream->open_pairs != 0U) && !stream->open_dropped) {
         uint8_t* const message = energy_stream_slot(stream);
         (void)energy_stream_u16(message + 14, stream->open_pairs);
-        energy_stream_publish(stream,
-                              (uint16_t)(ENERGY_STREAM_PAIRS_FIXED + stream->open_pairs * ENERGY_STREAM_PAIR_BYTES));
+        energy_stream_publish(stream, (uint16_t)(ENERGY_STREAM_PAIRS_FIXED + stream->open_pairs * stream->pair_bytes));
     }
     stream->open_pairs = 0U;
     stream->open_dropped = false;
@@ -369,9 +368,11 @@ ENERGY_STREAM_RAMFUNC __attribute__((noinline)) void energy_stream_begin(struct 
                                                                          energy_stream_header_t const* header) {
     energy_stream_clear(stream);
     stream->pairless = false;
+    bool const analog = header->analog_full_scale_mv != 0U;
+    stream->pair_bytes = analog ? ENERGY_STREAM_ANALOG_PAIR_BYTES : ENERGY_STREAM_PAIR_BYTES;
     uint8_t* out = energy_stream_slot(stream);
     *out++ = ENERGY_STREAM_HEADER;
-    *out++ = 4U;
+    *out++ = analog ? 6U : 4U;
     out = energy_stream_u32(out, header->clock_hz);
     out = energy_stream_u32(out, header->period);
     *out++ = header->setting;
@@ -397,7 +398,11 @@ ENERGY_STREAM_RAMFUNC __attribute__((noinline)) void energy_stream_begin(struct 
     *out++ = (uint8_t)((header->rearm_between_pairs ? 1U : 0U) | (header->previous_known ? 2U : 0U) |
                        (header->high_range_only ? 4U : 0U));
     out = energy_stream_u32(out, header->previous_known ? header->previous_na : 0U);
-    energy_stream_opened(stream, ENERGY_STREAM_HEADER_BYTES, header->dio_mask, header->dio_levels, header->dio_stamp);
+    if (analog) {
+        (void)energy_stream_u16(out, header->analog_full_scale_mv);
+    }
+    energy_stream_opened(stream, analog ? ENERGY_STREAM_ANALOG_HEADER_BYTES : ENERGY_STREAM_HEADER_BYTES,
+                         header->dio_mask, header->dio_levels, header->dio_stamp);
 }
 
 ENERGY_STREAM_RAMFUNC __attribute__((noinline)) void energy_stream_begin_dio(struct energy_stream* stream,

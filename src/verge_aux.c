@@ -194,6 +194,7 @@ __attribute__((section(".ramfunc"))) static uint8_t capture_stream_start(struct 
         .previous_known = energy->previous_known,
         .previous_na = energy->previous_na,
         .high_range_only = energy->high_range_only,
+        .analog_full_scale_mv = energy_analog_full_scale_mv(energy->analog),
     };
     energy_stream_begin(stream, &header);
     stream_expected = true;

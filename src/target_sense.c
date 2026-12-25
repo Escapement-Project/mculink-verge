@@ -124,38 +124,64 @@ target_sense_current_range_t target_sense_current_range(void) {
     return high_count >= 2U ? TARGET_SENSE_CURRENT_RANGE_350_MA : TARGET_SENSE_CURRENT_RANGE_50_MA;
 }
 
-static lpadc_hardware_average_mode_t monitor_average_mode(uint32_t rate_hz) {
+static uint8_t pair_averages(uint32_t rate_hz) {
     // A pair at N averages takes 27 + 32 N ADCK cycles, the unaveraged range-state conversion
     // included. Each limit is the fastest effective rate whose period holds one at every request
     // that rounds to it: 9,037 can come from a period a quarter cycle short of 64 averages. A
     // longer sample time in configure_pair_command moves them. 4 averages fit at
     // ENERGY_MAX_RATE_HZ.
     if (rate_hz <= 4546U) {
-        return kLPADC_HardwareAverageCount128;
+        return 128U;
     }
     if (rate_hz <= 9036U) {
-        return kLPADC_HardwareAverageCount64;
+        return 64U;
     }
     if (rate_hz <= 17840U) {
-        return kLPADC_HardwareAverageCount32;
+        return 32U;
     }
     if (rate_hz <= 34786U) {
-        return kLPADC_HardwareAverageCount16;
+        return 16U;
     }
     if (rate_hz <= 66254U) {
-        return kLPADC_HardwareAverageCount8;
+        return 8U;
     }
-    return kLPADC_HardwareAverageCount4;
+    return 4U;
+}
+
+/** ADCK cycles from a sample's trigger to the end of its analog input's conversions: the pair's 27 +
+ *  32 N (pair_averages), 32 for each conversion, sampled as long as the pair's, and at most one for
+ *  the command. */
+#define ANALOG_SAMPLE_ADCK(pair, analog) (28U + 32U * ((pair) + (analog)))
+static_assert(ANALOG_SAMPLE_ADCK(1U, 1U) <= PLL0_CLOCK_HZ / ENERGY_MAX_RATE_HZ / TARGET_SENSE_ADC_DIVIDER,
+              "every rate has room for the analog input");
+
+target_sense_averages_t target_sense_monitor_averages(uint32_t period, bool analog) {
+    uint8_t pair = pair_averages(PLL0_CLOCK_HZ / period);
+    if (!analog) {
+        return (target_sense_averages_t){.pair = pair, .analog = 0U};
+    }
+    // The pair gives up averaging only where it would leave no room for one analog conversion, and
+    // the analog input takes the most that fits after it.
+    uint32_t const adck = period / TARGET_SENSE_ADC_DIVIDER;
+    while (ANALOG_SAMPLE_ADCK(pair, 1U) > adck) {
+        pair /= 2U;
+    }
+    uint8_t averages = 128U;
+    while (ANALOG_SAMPLE_ADCK(pair, averages) > adck) {
+        averages /= 2U;
+    }
+    return (target_sense_averages_t){.pair = pair, .analog = averages};
+}
+
+/** CMDH[AVGS] for `averages`, a power of two. */
+static lpadc_hardware_average_mode_t average_mode(uint32_t averages) {
+    return (lpadc_hardware_average_mode_t)__builtin_ctz(averages);
 }
 
 /** A conversion takes 32 ADC clocks at ADCK11, so N averages take 32 N; the range's is the rest. */
-uint32_t target_sense_monitor_window_adck(uint32_t rate_hz) {
-    return 32U << (uint32_t)monitor_average_mode(rate_hz);
-}
+uint32_t target_sense_monitor_window_adck(uint32_t averages) { return 32U * averages; }
 
-uint32_t target_sense_monitor_pair_adck(uint32_t rate_hz) {
-    return 27U + target_sense_monitor_window_adck(rate_hz);
-}
+uint32_t target_sense_monitor_pair_adck(uint32_t averages) { return 27U + target_sense_monitor_window_adck(averages); }
 
 /** The capture's pair as command 1, chained to `next`: the voltage on CH0A (PIO0_23/ADC0_0) and the
  *  current on CH0B (PIO0_16/ADC0_8) in one dual single-ended conversion, so both average over the
@@ -177,17 +203,29 @@ static void configure_pair_command(lpadc_hardware_average_mode_t average, uint32
     LPADC_SetConvCommandConfig(ADC0, 1U, command);
 }
 
-void target_sense_configure_monitor(uint32_t rate_hz) {
+void target_sense_configure_monitor(target_sense_averages_t averages) {
     lpadc_conv_command_config_t command;
-    configure_pair_command(monitor_average_mode(rate_hz), 2U, &command);
+    configure_pair_command(average_mode(averages.pair), 2U, &command);
 
     command.channelNumber = 2U;
     command.sampleChannelMode = kLPADC_SampleChannelSingleEndSideA;
     // Keep the range-state conversion fresh so gain changes appear in the next captured pair.
     command.hardwareAverageMode = kLPADC_HardwareAverageCount1;
     command.sampleTimeMode = kLPADC_SampleTimeADCK3;
-    command.chainedNextCommandNumber = 0U;
+    command.chainedNextCommandNumber = (averages.analog != 0U) ? 3U : 0U;
     LPADC_SetConvCommandConfig(ADC0, 2U, &command);
+
+    if (averages.analog != 0U) {
+        // The analog input, on CH3B (PIO1_0/ADC0_11). It cannot join the pair, whose two sides share
+        // a channel number, and it comes last so that the range still follows the pair at once. A
+        // buffer drives it as one does the voltage, so it samples as long.
+        command.channelNumber = 3U;
+        command.sampleChannelMode = kLPADC_SampleChannelSingleEndSideB;
+        command.hardwareAverageMode = average_mode(averages.analog);
+        command.sampleTimeMode = kLPADC_SampleTimeADCK11;
+        command.chainedNextCommandNumber = 0U;
+        LPADC_SetConvCommandConfig(ADC0, 3U, &command);
+    }
 
     lpadc_conv_trigger_config_t trigger;
     LPADC_GetDefaultConvTriggerConfig(&trigger);

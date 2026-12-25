@@ -45,7 +45,7 @@ the commit says how.
 
 ## Not done yet
 
-- On the Pro: the analog trace input and the LPC804 (BOARDS.md).
+- On the Pro: the LPC804 (BOARDS.md).
 - SWO over a streaming endpoint, from the ring already in USB SRAM.
 - A cheaper read-latency measurement when a host connects. On a CC1312R1 it costs a JTAG connection
   3.4 to 5.8 ms, and a cJTAG one 2.9 to 4.5 ms.

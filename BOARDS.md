@@ -211,12 +211,15 @@ the probe's target supply can give.
   segment under the limit re-arms the low range. So from 2,286 samples a second up, the low range
   comes back within about 2 ms of the current falling, and segments of about a millisecond keep
   that delay the same at every rate. Below 2,286 samples a second a segment is its floor of 16
-  words, about two and a third samples, and the low range comes back within five samples.
+  words, about two and a third samples, and the low range comes back within five samples. A
+  sample with the analog input fills more of a segment, so with it the floor holds below 1,600
+  samples a second.
 - **Between samples.** CPU 0 clocks the latch only while the ADC is between samples, in the first
   half of the time from one sample's end to the next one's trigger, so the sample after a switch
-  down is the low range's alone. It tells where the ADC is from the conversion timer. Where the rate
-  leaves under 2 µs between samples, just under each averaging step's limit, it clocks the latch
-  whenever it gets to it.
+  down is the low range's alone. A sample ends here with its range, so the analog input may still be
+  converting. CPU 0 tells where the ADC is from the conversion timer. Where the rate leaves under
+  2 µs between samples, just under each averaging step's limit, it clocks the latch whenever it gets
+  to it.
 - **What a switch down does to the target.** The low range's resistor goes back in series, and the
   target's supply falls by the drop above. The target's decoupling gives up part of its current
   while the supply settles, so for about a millisecond the reading dips. The [measurement
@@ -381,6 +384,15 @@ a flash.
   128 up to 4,546 samples a second, 64 up to 9,036, 32 up to 17,840, 16 up to 34,786, 8 up to
   66,254, and 4 up to 100,000. The ADC and the timer that starts each sample both run from PLL0, so
   a sample's length in timer counts is exact.
+- With the analog input (`0x90` mode 16), a third command converts it after the range. It cannot
+  join the pair: a dual conversion takes both sides of one channel, and the input is on channel 3's
+  B side. It has averages of its own, M, and acquires for 11.5 cycles as the pair does. A sample then
+  takes 28 + 32 (N + M) cycles. The one cycle more for the third command is assumed, not measured.
+  The voltage and the current keep their averages while one analog conversion fits after them, and
+  halve them otherwise. By the rate asked for, that gives them 128 up to 4,511 samples a second, 64
+  up to 8,895, 32 up to 17,299, 16 up to 32,786, 8 up to 59,358, 4 up to 99,800, and 2 above. The
+  analog input gets the most that then fits: 128 at 1,000 samples a second, 4 at 25,000 and 2 at
+  100,000.
 - While the probe measures the target's read latency, it stops the conversions, and the energy total
   leaves that time out ([When the probe measures the
   target](docs/wires.md#when-the-probe-measures-the-target) says when). The capture's DMA would

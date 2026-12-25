@@ -50,16 +50,26 @@ target_sense_status_t target_sense_convert_pair_for_calibration(uint16_t* voltag
 /** Initialize ADC0, then configure chained voltage/current conversions for the monitor. */
 target_sense_status_t target_sense_adc_init(void);
 target_sense_current_range_t target_sense_current_range(void);
-void target_sense_configure_monitor(uint32_t rate_hz);
 
 /** ADC0 runs from PLL0 over this, and the capture's timers count PLL0: an ADC clock is this many of
  *  their counts. */
 #define TARGET_SENSE_ADC_DIVIDER 8U
 
-/** The capture's pair at `rate_hz`, in ADC clocks: from its first current sample to its range
- *  sample, and from its trigger to its end. */
-uint32_t target_sense_monitor_window_adck(uint32_t rate_hz);
-uint32_t target_sense_monitor_pair_adck(uint32_t rate_hz);
+/** How many conversions each reading of a capture averages: its pair's, and the analog input's, 0
+ *  for a capture without it. Powers of two up to 128. */
+typedef struct {
+    uint8_t pair;
+    uint8_t analog;
+} target_sense_averages_t;
+
+/** The averages for a pair every `period` counts of ENERGY_TIMER_HZ (src/energy_monitor.h). */
+target_sense_averages_t target_sense_monitor_averages(uint32_t period, bool analog);
+void target_sense_configure_monitor(target_sense_averages_t averages);
+
+/** The capture's pair at `averages`, in ADC clocks: from its first current sample to its range
+ *  sample, and from its trigger to its range's end. */
+uint32_t target_sense_monitor_window_adck(uint32_t averages);
+uint32_t target_sense_monitor_pair_adck(uint32_t averages);
 
 /** True while something grounds J6 pin 9, which a standard target header does. */
 bool target_sense_detected(void);

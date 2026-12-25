@@ -84,6 +84,20 @@ void energy_monitor_calibrate(void);
  *  keeps its own. */
 [[nodiscard]] energy_monitor_status_t energy_monitor_set_ranges(uint8_t ranges);
 
+/** What a capture may measure besides its pair (`0x90` mode 16): the Pro's analog input, converted
+ *  after each pair. */
+#define ENERGY_INPUT_ANALOG 1U
+/** The analog input's full scale at J19 pin 12, which code 65536 stands for: the 3.0 V reference
+ *  behind a 2:1 divider (BOARDS.md). */
+#define ENERGY_ANALOG_FULL_SCALE_MV 6000U
+
+/** Sets the inputs the next capture's start adds, ENERGY_INPUT_* bits; after it, none again. A
+ *  running capture keeps its own. */
+[[nodiscard]] energy_monitor_status_t energy_monitor_set_inputs(uint8_t inputs);
+
+/** A stream header's analog full scale, 0 for a capture without the analog input. */
+static inline uint16_t energy_analog_full_scale_mv(bool analog) { return analog ? ENERGY_ANALOG_FULL_SCALE_MV : 0U; }
+
 /** Start timer-triggered ADC capture at `rate_hz` paired samples per second. */
 [[nodiscard]] energy_monitor_status_t energy_monitor_start(uint32_t rate_hz);
 /** The same, with Verge Aux's stream beginning at its first pair (src/energy_stream.h), its header

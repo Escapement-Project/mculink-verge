@@ -107,6 +107,9 @@ struct energy_integration {
     /** The capture holds the high range: U18's reset is held, so the latch never switches
      *  (`0x90` mode 14). Set by a new capture's start, before CPU 0 takes the state. */
     bool high_range_only;
+    /** The capture converts the analog input after each pair (`0x90` mode 16). Set as
+     *  `high_range_only` is. */
+    bool analog;
     /** A high-range current code under this is too near the amplifier's floor to trust, whatever
      *  the range setting: the stream marks the pair under range. 0 marks none. */
     uint16_t under_range_code;

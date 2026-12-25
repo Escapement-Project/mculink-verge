@@ -76,8 +76,9 @@ static inline uint32_t energy_ring_words(const struct energy_integration* energy
 }
 
 /** Integrates the ring up to `written`, a byte position. Only the core that owns the capture may
- *  call it. */
-static inline bool energy_consume_until(struct energy_integration* energy, uint32_t written) {
+ *  call it. `analog` is the capture's; CPU 0 passes a constant, so its interrupt never tests it. */
+__attribute__((always_inline)) static inline bool energy_consume_until(struct energy_integration* energy,
+                                                                       uint32_t written, bool analog) {
     uint32_t const ring_words = energy_ring_words(energy);
     uint32_t const bytes = written - energy->consumed_bytes;
     if ((bytes > (ring_words * sizeof(uint32_t))) || ((bytes % sizeof(uint32_t)) != 0U)) {
@@ -98,8 +99,8 @@ static inline bool energy_consume_until(struct energy_integration* energy, uint3
         volatile uint32_t const* word = &energy->ring[index];
         volatile uint32_t const* const end = word + run;
         while (word != end) {
-            if (energy_sample_feed(&decoder, *word)) {
-                energy_consume_pair(energy, &decoder, &total);
+            if (analog ? energy_sample_feed_analog(&decoder, *word) : energy_sample_feed(&decoder, *word)) {
+                energy_consume_pair(energy, &decoder, &total, analog);
             }
             word++;
         }
@@ -122,7 +123,8 @@ static inline bool energy_consume_until(struct energy_integration* energy, uint3
  *
  *  The flag taken has to be this segment's alone, and the next segment's still down once this one
  *  is integrated: that completion is DMA0 starting on this half again. Either fails the capture. */
-static inline void energy_integrate(struct energy_integration* energy, bool took_a, bool took_b) {
+__attribute__((always_inline)) static inline void energy_integrate(struct energy_integration* energy, bool took_a,
+                                                                   bool took_b, bool analog) {
     if (!energy->running) {
         return;
     }
@@ -133,7 +135,7 @@ static inline void energy_integrate(struct energy_integration* energy, bool took
     }
     if (!energy_capture_failed(energy)) {
         uint32_t const segment_bytes = (energy_ring_words(energy) / ENERGY_SEGMENTS) * sizeof(uint32_t);
-        bool const consumed = energy_consume_until(energy, (counted + 1U) * segment_bytes);
+        bool const consumed = energy_consume_until(energy, (counted + 1U) * segment_bytes, analog);
         if (energy_segment_rearm(energy) && consumed) {
             dap_shared.energy_range_retry_pending = 1U;
         }
