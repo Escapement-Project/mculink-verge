@@ -12,7 +12,7 @@ part of an evaluation board isn't supported.
 | Serial ports | one | two, the second at 3.3 V only |
 | Power for your board | no | 3.3 or 1.8 V, up to 400 mA |
 | Current and energy measurement | no | up to 350 mA |
-| [Analog input](#the-pros-analog-input) | no | one, 0 to 3.3 V (not tried on hardware yet) |
+| [Analog input](#the-pros-analog-input) | no | one, 0 to 3.3 V |
 | [DIO pins](https://github.com/Escapement-Project/verge/blob/HEAD/docs/command.md#dio) | four, 3.3 V only | four, at your board's voltage (not tried on hardware yet) |
 | [SPI and I2C bridges](host-interface.md#pro-spi-0x91) | no | for your own program: verge has no command for them (not tried on hardware yet) |
 
@@ -46,8 +46,7 @@ take ground from the debug connector.
 
 J19 pin 12 measures a voltage from 0 to 3.3 V, and the probe records it beside your board's current.
 It follows signals up to about 6 kHz. It loads whatever you connect with 100 kΩ, which takes 33 µA
-from 3.3 V. With nothing connected it reads 0 V, the same as a grounded pin. It isn't calibrated, and
-it hasn't been tried on hardware yet.
+from 3.3 V. With nothing connected it reads 0 V, the same as a grounded pin. It isn't calibrated.
 
 ## How the probe shows up
 

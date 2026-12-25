@@ -26,6 +26,30 @@ of its figures updates this list in the same commit.
   consoles in `serial.md`, its `DAP_Info` in `identity.md`. Its reads at each clock, and JTAG's
   failure from 12.5 MHz, in mculink-bench's `results/throughput/2026-11-04.md`.
 
+## The Pro's analog input, on 4bfb36d (2026-12-25)
+
+J19 pin 12, recorded with `verge energy record --analog`. The voltage and current channels are the
+reference here: no meter was used, and all three share the 3.0 V reference, so an absolute error
+would not show.
+
+- **Level:** on the rail J9 measures, 0.08 to 0.09% above the voltage channel at 3.22 V. A grounded
+  pin and an open one both read 3 to 4 mV. The noise is 0.04 mV rms at 1,000 samples a second, 0.13
+  at 25,000 and 0.19 at 100,000.
+- **Load:** 33.6 uA from 3.23 V, through J9.
+- **Step:** 1,000 edges from DIO3. The time constant is 24 us, so -3 dB at 6.6 kHz, and the reading
+  is within 1% about 110 us after the edge.
+- **Rates:** 23 rates from 1,000 to 100,000 ran within 90 ppm of the host's clock, the same with the
+  input off and on to 30 ppm. 45 s at 100,000 with every DIO pin recorded lost nothing.
+- **The current beside it, low range:** at 1.49 mA the input moves it by 0.012% at 25,000 and by
+  under 0.001% at 100,000, with the pin at 0 V or 3.3 V.
+- **The current beside it, high range held:** at the same 1.49 mA, near that range's bottom, taking
+  the pin from 0 to 3.3 V lowers the reading by 2.0 uA at 25,000 and 18.5 uA at 100,000. With the
+  input off the pin's voltage moves nothing. Not measured at larger currents.
+- **SWD under it:** an MSPM0L1306 answered 240,000 DPIDR reads at each of 25, 37.5 and 50 MHz with
+  the capture off, at 10,000 and 100,000 with the input off and on, and while a host streamed
+  100,000 with the input on. None failed or came back wrong. The stream's only gaps are the 7 to
+  10 ms hold for each latency measurement, the same with the input off.
+
 ## J26's pin order, on 3296b39 (2026-11-14)
 
 The Pro CJ8C2F60A3, with the MSO's digital leads on J26 pins 5 and 4. 4,000 bytes of 0x55 at
