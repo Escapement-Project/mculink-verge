@@ -81,6 +81,14 @@ stays at full speed. There every bulk endpoint is 64 bytes, and the packet size 
 (`0xFF`) is 64, so each command and each reply fits one packet. The HID interface uses 64-byte
 packets at either speed.
 
+## A reset the host didn't send
+
+A dip in the probe's supply can reset its side of the USB connection alone. The host then still calls
+the probe by an address it no longer has. So when a configured probe sees a bus reset and no SETUP in
+the second after it, it leaves the bus for 300 ms and attaches again. The host sees it unplugged and
+plugged back in. It does this once for each time a host configures it, and not while the bus is
+suspended.
+
 ## Identify firmware: `0x82`
 
 `0x82` changes nothing on Verge or on NXP's firmware. Other firmware gives the vendor IDs meanings
