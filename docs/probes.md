@@ -12,7 +12,7 @@ part of an evaluation board isn't supported.
 | Serial ports | one | two, the second at 3.3 V only |
 | Power for your board | no | 3.3 or 1.8 V, up to 400 mA |
 | Current and energy measurement | no | up to 350 mA |
-| [DIO pins](https://github.com/Escapement-Project/verge/blob/HEAD/docs/command.md#dio) | four, 3.3 V only | four, at your board's voltage (not tried on hardware yet) |
+| [DIO pins](https://github.com/Escapement-Project/verge/blob/HEAD/docs/command.md#dio) | four, 3.3 V only | four, at your board's voltage |
 | [SPI and I2C bridges](host-interface.md#pro-spi-0x91) | no | for your own program: verge has no command for them (not tried on hardware yet) |
 
 Verge doesn't support the Pro's analog trace input.
