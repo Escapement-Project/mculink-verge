@@ -7,6 +7,11 @@ compatibility.
 
 ## [Unreleased]
 
+### Fixed
+
+- A probe whose USB connection resets without the computer noticing, as a dip in its supply can
+  cause, reconnects by itself.
+
 ## [0.3.0] - 2026-12-22
 
 ### Changed

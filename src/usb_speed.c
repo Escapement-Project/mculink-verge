@@ -26,6 +26,10 @@ extern volatile uint32_t system_ticks;
  *  which advances only while CPU 0's loop runs: usb_speed_waiting keeps the loop from waiting meanwhile,
  *  or SysTick, masked in the wait, would count only at each LED tick and the time would double. */
 #define RECHIRP_DOWN_MS 300U
+/** A host follows its reset with the first SETUP within milliseconds. A dip of the supply can look
+ *  like a reset to the controller, and then none comes: the probe is back at address 0 and the host
+ *  still calls it by the old one. */
+#define HOST_SILENT_MS 1000U
 
 /** The Speed field as the last bus reset ended, read from the controller in the event hook:
  *  TinyUSB's own copy changes only once tud_task has handled the reset. 0 when there is none to
@@ -34,6 +38,10 @@ static volatile uint8_t reset_speed;
 static uint8_t tries;
 static bool down;
 static uint32_t down_since;
+/** A host had configured the probe, and since the reset after that none has sent a SETUP. */
+static bool host_expected;
+static bool silent;
+static uint32_t silent_since;
 
 uint16_t usb_bulk_packet_size(void) {
     return (tud_speed_get() == TUSB_SPEED_HIGH) ? USB_BULK_HIGH_SPEED : USB_BULK_FULL_SPEED;
@@ -62,7 +70,38 @@ __attribute__((section(".ramfunc"))) void tud_event_hook_cb(uint8_t rhport, uint
 }
 
 __attribute__((section(".ramfunc"))) bool usb_speed_waiting(void) {
-    return down;
+    return down || silent;
+}
+
+__attribute__((section(".ramfunc"))) static void leave_bus(void) {
+    host_expected = false;
+    silent = false;
+    down = true;
+    down_since = system_ticks;
+    tud_disconnect();
+}
+
+/** Whether a configured probe has been reset and then heard nothing for HOST_SILENT_MS. Says so once
+ *  per configuration. On a suspended bus the host is asleep, and attaching again could wake it. The
+ *  controller is asked for that: TinyUSB keeps no suspend state until the first SETUP. */
+__attribute__((section(".ramfunc"))) static bool host_lost(void) {
+    if (tud_mounted()) {
+        host_expected = true;
+        silent = false;
+        return false;
+    }
+    if (tud_connected()) {
+        host_expected = false;
+    }
+    if (!host_expected || ((USBHSD->DEVCMDSTAT & USBHSD_DEVCMDSTAT_DSUS_MASK) != 0U)) {
+        silent = false;
+        return false;
+    }
+    if (!silent) {
+        silent = true;
+        silent_since = system_ticks;
+    }
+    return (uint32_t)(system_ticks - silent_since) >= HOST_SILENT_MS;
 }
 
 /** In SRAM, as the rest of CPU 0's loop is; out of line, so tools/usb_checks.py can call it. */
@@ -80,12 +119,14 @@ __attribute__((section(".ramfunc"), noinline)) void usb_speed_task(void) {
         }
         return;
     }
+    if (host_lost()) {
+        leave_bus();
+        return;
+    }
     uint8_t const speed = __atomic_exchange_n(&reset_speed, 0U, __ATOMIC_RELAXED);
     if ((speed != SPEED_FULL) || (tries >= RECHIRP_TRIES)) {
         return;
     }
     tries++;
-    down = true;
-    down_since = system_ticks;
-    tud_disconnect();
+    leave_bus();
 }

@@ -19,6 +19,8 @@ class Usb:
         # CMSIS-DAP's replies as `sent` has them, with the interface each went out on.
         self.sent_on = []
         self.configured = True
+        # What tud_connected answers: whether a SETUP has come since the last reset.
+        self.connected = True
         self.tx_attempts = 0
         # Replies on the aux interface's vendor instance, apart from CMSIS-DAP's, and the buffers its
         # OUT endpoint was armed into.
@@ -43,6 +45,8 @@ class Usb:
                 result = int(self.aux_configured if index == self.aux_index else self.configured)
             elif at == self.cpu0.sym["tud_mounted"]:
                 result = int(self.configured)
+            elif at == self.cpu0.sym["tud_connected"]:
+                result = int(self.connected)
             elif at == self.cpu0.sym["tud_speed_get"]:
                 result = self.speed
             elif at == self.cpu0.sym["tud_vendor_tx_cb"]:
@@ -259,11 +263,14 @@ def check_full_speed(c, elf0, elf1, symbols0, symbols1, fields):
     c.note("full speed: DAP_Info packet size 64, a batch stops at 64 bytes, 512 again at high speed")
 
 
-def check_rechirp(c, elf0, elf1, symbols0, symbols1, fields):
-    """A bus reset that leaves the probe at full speed takes it off the bus for 300 ms and back, at
-    most three times per attach; one at high speed, or any other event, does nothing
-    (src/usb_speed.c)."""
-    devcmdstat, bus_reset_end, sof = 0x40094000, 2, 4
+DEVCMDSTAT, DEVCMDSTAT_DSUS = 0x40094000, 1 << 17
+EVENT_BUS_RESET_END, EVENT_SOF = 2, 4
+SPEED_FULL, SPEED_HIGH = 1, 2
+
+
+def pull_up_probe(elf0, elf1, symbols0, symbols1, fields):
+    """CPU 0 with the pull-up's calls recorded: `calls`, the bus event hook, the loop's task at a
+    time, and what usb_speed_waiting answers."""
     usb = Usb(elf0, elf1, symbols0, symbols1, fields)
     calls = []
 
@@ -277,8 +284,8 @@ def check_rechirp(c, elf0, elf1, symbols0, symbols1, fields):
         usb.cpu0.uc.hook_add(UC_HOOK_CODE, pull_up, begin=entry, end=entry)
     usb.cpu0.uc.ctl_flush_tb()
 
-    def event(speed, kind=bus_reset_end):
-        usb.cpu0.uc.mem_write(devcmdstat, u32(speed << 22))
+    def event(speed, kind=EVENT_BUS_RESET_END):
+        usb.cpu0.uc.mem_write(DEVCMDSTAT, u32(speed << 22))
         usb.call0("tud_event_hook_cb", 1, kind, 1)
 
     def task(ms):
@@ -286,12 +293,100 @@ def check_rechirp(c, elf0, elf1, symbols0, symbols1, fields):
         usb.call0("usb_speed_task")
 
     def waiting():
-        """What usb_speed_waiting answers; LTO inlines it into CPU 0's idle check."""
-        return bytes(usb.cpu0.uc.mem_read(usb.cpu0.sym["down"], 1)) != b"\x00"
+        """LTO inlines usb_speed_waiting into CPU 0's idle check."""
+        return any(bytes(usb.cpu0.uc.mem_read(usb.cpu0.sym[name], 1)) != b"\x00" for name in ("down", "silent"))
 
+    return usb, calls, event, task, waiting
+
+
+def check_host_lost(c, elf0, elf1, symbols0, symbols1, fields):
+    """A configured probe that is reset and hears no SETUP for a second leaves the bus for 300 ms and
+    attaches again, once for each configuration and at either speed. A host that goes on to speak, a
+    sleeping one, and one that never configured the probe are left alone (src/usb_speed.c)."""
+    for speed, name in ((SPEED_HIGH, "high"), (SPEED_FULL, "full")):
+        usb, calls, event, task, waiting = pull_up_probe(elf0, elf1, symbols0, symbols1, fields)
+
+        def host(connected, configured):
+            usb.connected, usb.configured = connected, configured
+
+        def reset():
+            host(False, False)
+            event(speed)
+
+        def quiet(start, stop, what):
+            before = list(calls)
+            for ms in range(start, stop, 250):
+                task(ms)
+            c.check(calls == before, f"{name} speed, {what}: pull-up {calls[len(before):]}")
+
+        now = 1000
+        if speed == SPEED_FULL:
+            # The tries for high speed are used up first: they would leave the bus at once.
+            for _ in range(3):
+                reset()
+                task(now)
+                task(now + 300)
+                now += 1000
+            calls.clear()
+        reset()
+        quiet(now, now + 5000, "a probe no host has configured")
+        c.check(not waiting(), f"{name} speed: a probe no host has configured keeps the loop awake")
+        now += 5000
+        # More often than the tries for high speed, which this must not use.
+        for lost in range(1, 6):
+            host(True, True)
+            task(now)
+            reset()
+            calls.clear()
+            for ms in (1, 500, 1000):
+                task(now + ms)
+                c.check(calls == [] and waiting(), f"{name} speed, lost host {lost}, {ms - 1} ms on: pull-up {calls},"
+                                                   f" waiting {waiting()}")
+            task(now + 1001)
+            c.check(calls == ["off"] and waiting(), f"{name} speed, lost host {lost}: pull-up {calls} after a second")
+            task(now + 1300)
+            c.check(calls == ["off"], f"{name} speed, lost host {lost}: back on before 300 ms: {calls}")
+            task(now + 1301)
+            c.check(calls == ["off", "on"], f"{name} speed, lost host {lost}: pull-up {calls}")
+            quiet(now + 1302, now + 6000, f"after attaching again {lost}")
+            c.check(not waiting(), f"{name} speed, after attaching again {lost}: the loop is kept awake")
+            now += 6000
+
+        host(True, True)
+        task(now)
+        reset()
+        task(now + 1)
+        host(True, False)  # the first SETUP, and an enumeration that takes its time or stops there
+        quiet(now + 20, now + 5000, "a host that speaks after its reset")
+        c.check(not waiting(), f"{name} speed: a host that speaks after its reset keeps the loop awake")
+        now += 5000
+
+        host(True, True)
+        task(now)
+        reset()
+        usb.cpu0.uc.mem_write(DEVCMDSTAT, u32(speed << 22 | DEVCMDSTAT_DSUS))
+        quiet(now + 1, now + 5000, "a suspended bus")
+        c.check(not waiting(), f"{name} speed: a suspended bus keeps the loop awake")
+        now += 5000
+        usb.cpu0.uc.mem_write(DEVCMDSTAT, u32(speed << 22))
+        calls.clear()
+        task(now)
+        task(now + 999)
+        c.check(calls == [], f"{name} speed: a bus that woke up got less than a second: {calls}")
+        task(now + 1000)
+        c.check(calls == ["off"], f"{name} speed: a bus that woke up to no host: pull-up {calls}")
+    c.note("lost host: a second without a SETUP after a reset leaves the bus for 300 ms, once a configuration, at"
+           " both speeds; talking, sleeping and absent hosts left alone")
+
+
+def check_rechirp(c, elf0, elf1, symbols0, symbols1, fields):
+    """A bus reset that leaves the probe at full speed takes it off the bus for 300 ms and back, at
+    most three times per attach; one at high speed, or any other event, does nothing
+    (src/usb_speed.c)."""
+    _, calls, event, task, waiting = pull_up_probe(elf0, elf1, symbols0, symbols1, fields)
     event(2)
     task(1000)
-    event(1, sof)
+    event(1, EVENT_SOF)
     task(1001)
     c.check(calls == [], f"a high-speed reset or a SOF moved the pull-up: {calls}")
     now = 2000
@@ -1172,6 +1267,7 @@ def check_usb_transport(c: Checker, elf0: str, elf1: str, slots: int, code_lab: 
     check_full_speed(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
     check_descriptors(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
     check_rechirp(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
+    check_host_lost(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
     check_sequences(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets, slots)
     check_aux(c, elf0, elf1, symbols_with_size(elf0), symbols_with_size(elf1), offsets)
     stream_shared = shared_offsets(slots, "energy_integration", "energy_available", "energy_dma_error",

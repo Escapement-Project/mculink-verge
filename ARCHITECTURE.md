@@ -61,7 +61,7 @@ answering can still be sent to the bootloader over USB, because CPU 0 answers th
 | The DMA controller: its reset, descriptor table and interrupt | CPU 0 | `dma0.c` |
 | LEDs | CPU 0 | `led.c` |
 | Restart, and entering the bootloader | CPU 0 | `reboot.c` |
-| Falling back to full speed | CPU 0 | `usb_speed.c` |
+| Attaching to USB again: for high speed, or when the host has gone silent | CPU 0 | `usb_speed.c` |
 | The core clock and the 96 MHz clock | CPU 0, before CPU 1 starts | `board_clocks.c` |
 
 The two cores run separate images, built and linked on their own. CPU 1 has no FPU, no DSP
