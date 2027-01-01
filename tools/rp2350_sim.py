@@ -56,6 +56,10 @@ class SwDp:
         self.memory: dict[int, int] = {}
         self.stuck = False  # every AP access answers WAIT
         self.dead = False  # without power, or in reset
+        self.busy: dict[int, int] = {}  # how many WAITs come before it takes access n, of those to an AP or RDBUFF
+        self.accesses = 0
+        self.written: list[int] = []  # the words that reached memory, in order
+        self._since_wait: list[int] | None = None  # the bits on the wire since a WAIT
         self.power_up_reads = 0  # how many reads of CTRL/STAT come before the power-up's acknowledge
         self._asked = 0
         self.erasing = 0  # how many more reads of ERASEALLSTATUS find it busy
@@ -108,6 +112,11 @@ class SwDp:
         pass
 
     def _idle(self, wire: int, driven: bool) -> None:
+        if self._since_wait is not None:
+            if driven and wire:
+                self._swallow()
+            elif driven:
+                self._since_wait.append(wire)
         if driven and (wire or self.bits):
             self.bits.append(wire)
         if len(self.bits) == 8:
@@ -118,9 +127,10 @@ class SwDp:
                 return
             self.ap, self.read, self.address = bool(request & 2), bool(request & 4), (request >> 1) & 0xC
             self.transfers += 1
-            if self.ap and self.stuck:
+            if self.ap and self.stuck or self._busy_now():
                 self.out = [0, 1, 0]
                 self.then = "turn"
+                self._since_wait = []
             else:
                 self.out = [1, 0, 0]
                 self.then = "turn"
@@ -130,6 +140,22 @@ class SwDp:
                 else:
                     self.then = "take"
             self.state = "answer"
+
+    def _busy_now(self) -> bool:
+        if not self.ap and not (self.read and self.address == 0xC):
+            return False
+        if self.busy.get(self.accesses, 0):
+            self.busy[self.accesses] -= 1
+            return True
+        self.accesses += 1
+        return False
+
+    def _swallow(self) -> None:
+        """What the nRF54LM20 does with a data phase after a WAIT: it takes the bits for the write before,
+        which it had already answered OK. Without one, nothing."""
+        bits, self._since_wait = self._since_wait, None
+        if len(bits) >= 32 and self.written:
+            self.memory[self._last] = sum(bit << i for i, bit in enumerate(bits[:32]))
 
     def _answer(self, _wire: int, driven: bool) -> int | None:
         if driven:
@@ -185,6 +211,8 @@ class SwDp:
             self.tar = word
         elif self.address == 0xC:
             self.memory[self.tar] = word
+            self._last = self.tar
+            self.written.append(word)
             self._step()
 
     def _erase_state(self) -> int:

@@ -10,8 +10,9 @@ function, because the acknowledge, retry and back-off paths are where the hard-t
 live.
 
 This drives both builds over the same matrix: every acknowledge a target can give, every
-turnaround length, with and without the data phase, with and without idle cycles. It requires the
-same wire events and the same answer from both, byte for byte and case for case.
+turnaround length, with and without the data phase, with and without idle cycles. SWD also has a
+target that answers WAIT to some transfers in the middle of a command, and then takes them. It
+requires the same wire events and the same answer from both, byte for byte and case for case.
 
 `--ignore-samples` leaves the loads of SWDIO and TDO out of the comparison. Generated code samples
 a bit up to two clocks after the edge that launched it, so its loads fall among different edges
@@ -183,6 +184,62 @@ class SwdTarget(Target):
             parity = sum(data) & 1
             bits += data + [parity ^ (1 if bad_parity else 0)]
         super().__init__(bits)
+
+
+class BusySwdTarget(Target):
+    """A SWD target that answers WAIT as often as `waits` says before it takes transfer n of a command,
+    and has a word of its own for each transfer that reads."""
+
+    def __init__(self, waits: dict[int, int]):
+        super().__init__([])
+        self.waits = dict(waits)
+        self.taken = 0
+
+    def restart(self):
+        super().restart()
+        if self.waits.get(self.taken, 0):
+            self.waits[self.taken] -= 1
+            self.pattern = ACKS["wait"][1]
+            return
+        word = busy_word(0x80 + self.taken)
+        self.taken += 1
+        self.pattern = ACKS["ok"][1] + [(word >> i) & 1 for i in range(32)] + [word.bit_count() & 1]
+
+
+def busy_word(n: int) -> int:
+    """One that no other n has, in any byte."""
+    return (n * 0x0101_0101) ^ 0x1122_4488
+
+
+def run_busy(elf: str, command: str, read: bool, waits: dict[int, int], retries: int, data_phase: bool) -> tuple[list[str], bytes]:
+    """Six words, each its own, to or from a target that is busy in between."""
+    probe = Machine(elf, BusySwdTarget(waits), restart_at=set(), model=Model(), timed=False)
+    probe.resync_on_release = True
+    probe.command(bytes([ID_CONNECT, 1]))
+    probe.command(bytes([ID_SWJ_CLOCK]) + u32(CLOCK_HZ))
+    probe.command(bytes([ID_TRANSFER_CONFIG, 0]) + u16(retries) + u16(0))
+    probe.command(bytes([ID_SWD_CONFIGURE, 0x04 if data_phase else 0]))
+    request = bytes([AP_DRW_READ if read else AP_DRW_WRITE])
+    words = [b"" if read else u32(busy_word(n)) for n in range(BUSY_WORDS)]
+    if command == "block":
+        payload = bytes([ID_TRANSFER_BLOCK, 0]) + u16(BUSY_WORDS) + request + b"".join(words)
+    else:
+        payload = bytes([ID_TRANSFER, 0, BUSY_WORDS]) + b"".join(request + word for word in words)
+    probe.begin()
+    reply = probe.command(payload)
+    return wire(probe.end().trace), reply
+
+
+BUSY_WORDS = 6
+# Which transfers find the target busy, how often, and the host's retries. Transfer 6 is RDBUFF, the
+# check of the last write or the last word read. The last two run out of retries.
+BUSY = (({3: 2}, 2), ({0: 1, 1: 2, 4: 1}, 2), ({5: 1, 6: 2}, 2), ({3: 1}, 0), ({2: 1, 4: 3}, 2))
+
+
+def busy_cases(command: str) -> list[tuple]:
+    return [(f"{command} {'read' if read else 'write'} busy={waits} retries={retries} data_phase={int(data_phase)}",
+             run_busy, (command, read, waits, retries, data_phase), {})
+            for read, (waits, retries), data_phase in itertools.product((True, False), BUSY, (False, True))]
 
 
 def run(
@@ -416,7 +473,7 @@ def run_transfer(
     return wire(probe.end().trace), reply
 
 
-# Every case above sends a two-word block. The loops that changed most recently derive the reply's
+# Every other block here is two words, or run_busy's six. The loops that changed most recently derive the reply's
 # word count from the response pointer, so one word and a full packet are where an off-by-one
 # would show, and neither appeared anywhere in this file. A full packet is 127 words of reply, but
 # 126 of request: a write's five header bytes take the 127th.
@@ -513,6 +570,7 @@ def level_cases(wire: str, command: str) -> tuple[list[tuple], str]:
             for ack, kind, turnaround, idle, word in itertools.product(
                 ACKS, kinds, (1, 2), (0, 3), (0x00000000, 0xA5A5_5A5A, 0xFFFFFFFF))
         ]
+        cases += busy_cases(command)
         summary = "DAP_Transfer cases"
     elif wire in TWO_PIN:
         cases = [
@@ -546,6 +604,7 @@ def level_cases(wire: str, command: str) -> tuple[list[tuple], str]:
         ]
         cases += size_cases(run, ack="ok", turnaround=1, data_phase=False, idle=0, word=0xA5A5_5A5A,
                             bad_parity=False)
+        cases += busy_cases(command)
         summary = "cases"
     return cases, summary
 

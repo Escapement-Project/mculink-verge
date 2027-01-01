@@ -851,6 +851,59 @@ def check_fault(elf: str) -> str:
     return "nothing driven"
 
 
+def check_busy(elf: str) -> str:
+    """A target that answers WAIT in the middle of a command and then goes on. Every word gets there once, in
+    order, and the probe clocks no data phase after a WAIT unless the host asked for one: an nRF54LM20 takes
+    that for the write before."""
+    bench = Bench(elf)
+    host = bench.host
+    host.connect()
+    words = [0x1122_4488 ^ 0x0101_0101 * n for n in range(12)]
+    busy = {0: 1, 5: 3, 6: 1, 11: 2, 12: 2}  # 12 is the check after the last one
+    every = {"block write", "block read", "write", "read"}
+
+    def run(target: int, what: str, retries: int, waits: dict[int, int]) -> tuple[int, int, list[int]]:
+        """How many words the probe says it moved, the last acknowledge, and the words."""
+        dp = bench.dp[target]
+        assert host.ask(target, struct.pack("<BBHH", 4, 0, retries, 0)) == [b"\x04\x00"]
+        assert host.transfer(target, [(0x5, 0x2000_0000)])[0] == 1
+        dp.memory = {} if "write" in what else {0x2000_0000 + 4 * n: word for n, word in enumerate(words)}
+        dp.written, dp.accesses, dp.busy = [], 0, dict(waits)
+        if what == "block write":
+            reply = host.ask(target, struct.pack("<BBHB12I", 6, 0, 12, 0xD, *words))[0]
+            result = struct.unpack("<xHB", reply)
+        elif what == "block read":
+            reply = host.ask(target, struct.pack("<BBHB", 6, 0, 12, 0xF))[0]
+            result = struct.unpack_from("<xHB", reply)
+        else:
+            ack, got, count = host.transfer(target, [(0xD, word) if what == "write" else (0xF, None) for word in words[:11]])
+            return count, ack, got if what == "read" else [dp.memory[address] for address in sorted(dp.memory)]
+        got = [dp.memory[address] for address in sorted(dp.memory)] if "write" in what else list(struct.unpack_from(f"<{len(reply) // 4 - 1}I", reply, 4))
+        return *result, got
+
+    for target, what in itertools.product(range(2), sorted(every)):
+        dp = bench.dp[target]
+        if dp.ctrl == 0:
+            assert host.attach(target, 10_000_000) == DPIDR[target]
+            host.power_up(target)
+        count = 12 if "block" in what else 11
+        waits = busy if "block" in what else {0: 1, 5: 3, 10: 2, 11: 1}
+        assert run(target, what, 0xFFFF, waits) == (count, 1, words[:count]), f"{what} on target {target + 1}, with a busy target"
+        assert not any(dp.busy.values()), "the target was never busy"
+        if "write" in what:
+            assert dp.written == words[:count], "a word sent twice"
+        done, ack, got = run(target, what, 0, {5: 1})
+        moved = 5 if "write" in what else 4  # an access port's word comes with the read after it
+        assert (done, ack, got) == (moved if "block" in what else 5, 2, words[:moved]), f"{what} on target {target + 1} without retries: {done}, {ack}, {len(got)} words"
+
+    # With a data phase asked for, the fault this is about shows.
+    host.ask(0, b"\x13\x04")
+    count, ack, got = run(0, "block write", 0xFFFF, {5: 3})
+    assert (count, ack) == (12, 1) and got[4] == 0 and got[5:] == words[5:], "the data phase after a WAIT left no trace"
+    bench.finish()
+    return "each word once"
+
+
 def check_abort(elf: str) -> str:
     """DAP_TransferAbort ends the transfer of its own target, and only that."""
     bench = Bench(elf)
