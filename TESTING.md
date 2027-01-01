@@ -65,8 +65,8 @@ done; done
 ## Outside the Nix shell
 
 The gate also needs the host's gcc and clang, with lld, clang-tidy and LLVM's tools,
-qemu-system-arm, picotool, and the Pico SDK, which `PICO_SDK_PATH` names. Another compiler's images can miss the baselines without anything being wrong with
-your change.
+qemu-system-arm, picotool, and the Pico SDK, which `PICO_SDK_PATH` names. Another compiler's images
+can miss the baselines without anything being wrong with your change.
 
 ## Building it another way
 
@@ -87,9 +87,10 @@ Build from a git checkout. The build string comes from `git describe`, and witho
 
 ## The image for Verge's own probe design
 
-`src/rp2350` is a second firmware image, for a probe of Verge's own design with an RP2354A and two SWD
-targets. `src/rp2350/board.h` has its pins. It shares the command code and the SWD generator with the
-MCU-Link's image. Its build is a CMake project of its own, on the Pico SDK:
+`src/rp2350` is a second firmware image, for a probe of Verge's own design with an RP2354A and two
+SWD targets. `src/rp2350/board.h` has its pins. It hasn't run on hardware yet. It shares the command
+code and the SWD generator with the MCU-Link's image. Its build is a CMake project of its own, on
+the Pico SDK:
 
 ```text
 cmake -S src/rp2350 -B build-rp2350 -G Ninja && ninja -C build-rp2350
