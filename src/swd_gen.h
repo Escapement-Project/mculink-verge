@@ -25,9 +25,14 @@
 /** Longer periods leave the cycle counts of one transfer near 32 bits. DAP_SWJ_Clock refuses the
  * clocks that would need them (src/dap_dispatch.c). */
 #define SWD_GEN_PERIOD_MAX (1U << 24)
-/** Cycles from a rising-edge store to the first load that sees the bit it launched. The bench
- * measured 7 on two targets; TIMING.md says why it should be measured per target. */
+/** Cycles from a rising-edge store to the first load that sees the bit it launched. On the LPC55S69
+ * the bench measured 7 on two targets; TIMING.md says why it should be measured per target. No
+ * RP2350 has been measured. Its pads and GPIO_IN's synchroniser should put it between 8 and 12. */
+#ifdef PROBE_RP2350
+#define SWD_GEN_LATENCY_DEFAULT 10U
+#else
 #define SWD_GEN_LATENCY_DEFAULT 7U
+#endif
 /** A read period at which every latency the generator takes, up to 64, generates unmasked,
  * sampling just before the next rising edge, and so a build for any of them reads right for all
  * (tools/swd_latency_test.c). */
@@ -40,6 +45,10 @@ struct swd_gen_config {
     uint32_t data_phase;  // clock a data phase after WAIT and FAULT
     uint32_t idle_cycles; // clocks after each transfer, with SWDIO low
     uint32_t stall;       // see gen_stall
+#ifdef PROBE_RP2350
+    uint32_t swclk; // the target's pins, as GPIO numbers: below 32, and SWDIO not 0
+    uint32_t swdio;
+#endif
 };
 
 /** The read period a build with `stall` runs at no less than: a sample after the next rising edge
@@ -67,6 +76,11 @@ bool swd_gen_build(const struct swd_gen_config* config, swd_gen_fn* read, swd_ge
 extern uint32_t swd_gen_clock_hz;
 /** The latency transfers are generated for. */
 extern uint32_t swd_gen_latency;
+#ifdef PROBE_RP2350
+/** The pins transfers are generated for: those of the target the probe is on. */
+extern uint32_t swd_gen_swclk;
+extern uint32_t swd_gen_swdio;
+#endif
 
 extern swd_gen_fn swd_gen_read;
 extern swd_gen_fn swd_gen_write;
@@ -86,7 +100,7 @@ bool swd_gen_ready(void);
 struct swd_gen_config swd_gen_inputs(void);
 
 /** Whatever writes an input of swd_gen_ready calls this afterwards: the clock, the latency, the
- * stall, or DAP_Data's turnaround, data phase or idle cycles. Until it does, transfers keep the
+ * stall, the pins, or DAP_Data's turnaround, data phase or idle cycles. Until it does, transfers keep the
  * code generated for the old values. */
 void swd_gen_changed(void);
 

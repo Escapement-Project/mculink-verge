@@ -38,6 +38,9 @@ cJTAG wire, and the [measurement log](MEASUREMENTS.md) the evidence.
 - A product image has no ARM path to fall back to. When generation fails, a transfer reports a
   protocol error with no transfer done, and `DAP_JTAG_Sequence`, `DAP_JTAG_IDCODE` and
   `DAP_WriteABORT` answer `DAP_ERROR`, before the wire moves (docs/host-interface.md).
+- `src/swd_port.h` is what the SWD generator knows of a chip's GPIO: the instructions, not their
+  cycles. The LPC55S69 and the RP2350 have one each. `tools/swd_port_test.py` runs both chips' code
+  in the timing engine and requires the same wire.
 - `tools/gen_host.py` builds the generators away from the firmware, under ASan and UBSan with gcc
   and clang and for QEMU's Cortex-M33, and requires every build to generate identical code.
 

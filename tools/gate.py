@@ -73,6 +73,7 @@ HOST_CHECKS = (
      ["uv", "run", "tools/swd_latency_test.py"]),
     ("JTAG latency measurement against the generator, both wires: sanitizers, both compilers",
      ["uv", "run", "tools/jtag_latency_test.py"]),
+    ("The RP2350's generated SWD against the LPC55S69's, on the timing engine", ["uv", "run", "tools/swd_port_test.py"]),
     (GENERATOR_CHECK, ["uv", "run", "tools/gen_host.py"]),
 )
 IMAGES = [(toolchain, codegen) for toolchain in ("gcc", "clang") for codegen in (False, True)]

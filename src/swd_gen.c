@@ -2,12 +2,12 @@
  *
  * TIMING.md has the rules this places by and CODEGEN.md the reasoning. In brief:
  *
- * - Generated code runs from SRAMX, which the core fetches over C-AHB. There every 32-bit
- *   instruction costs one cycle, and GPIO loads and stores pipeline back to back. A schedule is
- *   therefore a list of (cycle, instruction), and the code is that list with the gaps filled: a
+ * - Generated code runs from memory the core fetches on another bus than the one the GPIO is on:
+ *   SRAMX on the LPC55S69, over C-AHB, and any SRAM on the RP2350. There every 32-bit instruction
+ *   costs one cycle, and GPIO loads and stores pipeline back to back. A schedule is therefore a list of (cycle, instruction), and the code is that list with the gaps filled: a
  *   filler a cycle, or a counted loop of three cycles an iteration.
- * - A clock falls on a store to the masked port register, which carries the probe's SWDIO bit in
- *   the same store, and rises on a store to SET. The data bit changes with the falling edge, so it
+ * - A clock falls on a store that carries the probe's SWDIO bit too, and rises on a store of its
+ *   own (src/swd_port.h). The data bit changes with the falling edge, so it
  *   has half a period either side of the rising edge the target samples it on, and on the wire it
  *   comes before the fall, as ARM's does.
  * - A bit the target launches on the rising-edge store at cycle R is on the pin for loads from
@@ -28,7 +28,6 @@
  */
 #include "swd_gen.h"
 
-#include <stddef.h>
 #include <string.h>
 
 #include "DAP_config.h"
@@ -36,42 +35,18 @@
 #include "DAP.h"
 #include "gen.h"
 #include "hot.h"
+#include "swd_port.h"
 #include "thumb.h"
 
-/* What the generated functions keep in registers for their whole run. */
+/* What the generated functions keep in registers for their whole run, beside the port's. */
 #define R_PKT 0U   // the request packet, bit n clocked on clock n
 #define R_BUF 1U   // words read or written, post-incremented
-#define R_FOUR 2U  // SWDIO's mask: also SWDIO high in a masked-port store
-#define R_TXEN 3U  // the SWDIO buffer's direction pin
 #define R_COUNT 4U // transfers still to do, the current one included
-#define R_ONE 5U   // SWCLK's mask: also the 1 a byte-register store takes
-#define R_ZERO 6U
 #define R_DELAY 7U // delay loops
-#define R_GPIO 8U  // the byte pin registers
-#define R_PORT 9U  // MPIN0, with SET0, CLR0, DIRSET0 and DIRCLR0 at the offsets below
 #define R_WORD 10U
 #define R_ACK 11U
 #define R_T0 12U
 #define R_T1 T_LR
-
-#define SWCLK (1U << DBGIF_TCK_SWCLK_PIN)
-#define SWDIO_PIN DBGIF_TMS_SWDIO_PIN
-#define SWDIO (1U << SWDIO_PIN)
-#define TXEN (1U << DBGIF_TMS_SWDIO_TXEN_PIN)
-
-static_assert((DBGIF_TCK_SWCLK_PORT == 0U) && (DBGIF_TMS_SWDIO_PORT == 0U) && (DBGIF_TMS_SWDIO_TXEN_PORT == 0U),
-               "the generated code reaches port 0 only");
-static_assert(SWCLK == 1U, "R_ONE is the clock mask and also the 1 a byte-register store takes");
-static_assert(SWDIO < 256U, "R_FOUR is loaded as an 8-bit immediate");
-
-#define PORT_BASE ((uint32_t)&DBGIF_GPIO->MPIN[0])
-#define PORT_OFFSET(field) ((uint32_t)(offsetof(GPIO_Type, field) - offsetof(GPIO_Type, MPIN)))
-#define OFF_MPIN 0U
-#define OFF_SET PORT_OFFSET(SET)
-#define OFF_CLR PORT_OFFSET(CLR)
-#define OFF_DIRSET PORT_OFFSET(DIRSET)
-#define OFF_DIRCLR PORT_OFFSET(DIRCLR)
-#define OFF_B_SWDIO ((uint32_t)offsetof(GPIO_Type, B[0][SWDIO_PIN]))
 
 /** How much early margin a sample taken before the next rising edge must have before a period is
  * run unmasked, in cycles. Below it the window's middle, after that edge, is worth the mask. */
@@ -183,7 +158,7 @@ GEN_PATH static uint32_t clock(struct sched* s, uint32_t fall, uint32_t period, 
         cycle++;
     }
     put(s, cycle, fall);
-    put(s, cycle + low, t_str(R_ONE, R_PORT, OFF_SET));
+    put(s, cycle + low, port_rise());
     s->t = cycle + period;
     s->last_fall = cycle;
     s->last_rise = cycle + low;
@@ -194,21 +169,21 @@ GEN_PATH static uint32_t clock(struct sched* s, uint32_t fall, uint32_t period, 
 
 /** A clock with the probe driving `bit`, a register holding SWDIO's mask or zero. */
 GEN_PATH static uint32_t drive(struct sched* s, uint32_t bit) {
-    return clock(s, t_str(bit, R_PORT, OFF_MPIN), s->cfg->wperiod, s->cfg->wlow);
+    return clock(s, port_fall_with(bit), s->cfg->wperiod, s->cfg->wlow);
 }
 
 /** A clock with the wire left as it is. */
 GEN_PATH static uint32_t idle_clock(struct sched* s) {
-    return clock(s, t_str(R_ONE, R_PORT, OFF_CLR), s->cfg->period, s->cfg->low);
+    return clock(s, port_fall(), s->cfg->period, s->cfg->low);
 }
 
 /** Bit `bit` of `rm` into SWDIO's position in `rd`, everything else clear. */
 GEN_PATH static uint32_t extract(uint32_t rd, uint32_t rm, uint32_t bit) {
     // A shift of zero has to be LSL: LSR with a zero amount encodes LSR #32.
     if (bit > SWDIO_PIN) {
-        return t_and(rd, R_FOUR, rm, T_LSR, bit - SWDIO_PIN);
+        return t_and(rd, R_SWDIO, rm, T_LSR, bit - SWDIO_PIN);
     }
-    return t_and(rd, R_FOUR, rm, T_LSL, SWDIO_PIN - bit);
+    return t_and(rd, R_SWDIO, rm, T_LSL, SWDIO_PIN - bit);
 }
 
 /** The cycles a load on `cycle` can be held with the edge at `end` already out: a held load
@@ -258,7 +233,7 @@ GEN_PATH static uint32_t sample(struct sched* s, uint32_t launch, uint32_t end, 
         s->q.failed = true;
         return s->last_load;
     }
-    put(s, best, t_ldrb(reg, R_GPIO, OFF_B_SWDIO));
+    put(s, best, port_sample(reg));
     if (best > s->last_load) {
         s->last_load = best;
     }
@@ -271,21 +246,26 @@ GEN_PATH static uint32_t sample(struct sched* s, uint32_t launch, uint32_t end, 
 
 /** Lets go of SWDIO after the packet's last rising edge, before the next clock. */
 GEN_PATH static void release(struct sched* s) {
-    const uint32_t at = op(s, s->last_rise + 1U, t_str(R_TXEN, R_PORT, OFF_CLR));
-    op(s, at + 1U, t_str(R_FOUR, R_PORT, OFF_DIRCLR));
+    uint32_t at = s->last_rise;
+    for (uint32_t i = 0U; i < PORT_DIRECTION_STORES; i++) {
+        at = op(s, at + 1U, port_release(i));
+    }
 }
 
-/** Takes SWDIO back, no earlier than `earliest`. Returns the cycle of the second store. */
+/** Takes SWDIO back, no earlier than `earliest`. Returns the cycle of the last store. */
 GEN_PATH static uint32_t enable(struct sched* s, uint32_t earliest) {
-    const uint32_t at = op(s, earliest, t_str(R_FOUR, R_PORT, OFF_DIRSET));
-    return op(s, at + 1U, t_str(R_TXEN, R_PORT, OFF_SET));
+    uint32_t at = op(s, earliest, port_take(0U));
+    for (uint32_t i = 1U; i < PORT_DIRECTION_STORES; i++) {
+        at = op(s, at + 1U, port_take(i));
+    }
+    return at;
 }
 
 /** Start, APnDP, RnW, A2, A3, parity, stop, park. */
 GEN_PATH static void packet(struct sched* s) {
-    drive(s, R_FOUR);
+    drive(s, R_SWDIO);
     for (uint32_t k = 1U; k < 8U; k++) {
-        uint32_t bit = R_FOUR;
+        uint32_t bit = R_SWDIO;
         if (k == 6U) {
             bit = R_ZERO;
         } else if (k <= 5U) {
@@ -301,18 +281,18 @@ GEN_PATH static void packet(struct sched* s) {
 /** The acknowledge bits, and for a read the data and parity: bit k into its place. */
 GEN_PATH static uint32_t consume_insn(uint32_t k, uint32_t reg) {
     if (k == 0U) {
-        return t_mov(R_ACK, reg);
+        return port_first(R_ACK, reg);
     }
     if (k < 3U) {
-        return t_orr(R_ACK, R_ACK, reg, T_LSL, k);
+        return port_place(R_ACK, reg, k);
     }
     if (k == 3U) {
-        return t_mov(R_WORD, reg);
+        return port_first(R_WORD, reg);
     }
     if (k < 35U) {
-        return t_orr(R_WORD, R_WORD, reg, T_LSL, k - 3U);
+        return port_place(R_WORD, reg, k - 3U);
     }
-    return t_mov(R_ACK, reg);
+    return port_first(R_ACK, reg);
 }
 
 #define LABEL_LOOP 1U
@@ -390,24 +370,24 @@ GEN_PATH static void idle(struct sched* s, struct body* b, uint32_t earliest, bo
     b->idle_loop = n > IDLE_INLINE;
     if (n == 0U) {
         if (out_high) {
-            op(s, earliest, t_strb(R_ONE, R_GPIO, OFF_B_SWDIO));
+            op(s, earliest, port_high());
         }
         return;
     }
-    op(s, earliest, t_strb(R_ZERO, R_GPIO, OFF_B_SWDIO));
+    op(s, earliest, port_low());
     if (b->idle_loop) {
         return;
     }
     for (uint32_t i = 0U; i < n; i++) {
         idle_clock(s);
     }
-    op(s, s->last_rise + 1U, t_strb(R_ONE, R_GPIO, OFF_B_SWDIO));
+    op(s, s->last_rise + 1U, port_high());
 }
 
 GEN_PATH static void schedule_read(struct sched* s, struct body* b) {
     const struct gen_cfg* c = s->cfg;
     if (c->masked) {
-        op(s, 0U, t_msr_primask(R_ONE));
+        op(s, 0U, port_mask());
     }
     packet(s);
     struct sampling p = {0};
@@ -450,7 +430,7 @@ GEN_PATH static void fold_fill(struct sched* s, struct fold* f, uint32_t from) {
 GEN_PATH static void schedule_write(struct sched* s, struct body* b) {
     const struct gen_cfg* c = s->cfg;
     if (c->masked) {
-        op(s, 0U, t_msr_primask(R_ONE));
+        op(s, 0U, port_mask());
     }
     const uint32_t loaded = side(s, 0U, t_ldr_post(R_WORD, R_BUF, 4U));
     packet(s);
@@ -481,7 +461,7 @@ GEN_PATH static void schedule_write(struct sched* s, struct body* b) {
                 if (earliest < f.ready) {
                     earliest = f.ready;
                 }
-                insn = t_and(reg, R_FOUR, R_T1, T_LSL, SWDIO_PIN);
+                insn = t_and(reg, R_SWDIO, R_T1, T_LSL, SWDIO_PIN);
             }
             op(s, earliest, insn);
         }
@@ -502,9 +482,9 @@ GEN_PATH static uint32_t clock_loop(struct gen_emitter* e, const struct gen_cfg*
     }
     gen_emit(e, t_movw(R_T0, n));
     const uint32_t head = e->pos;
-    gen_emit(e, t_str(R_ONE, R_PORT, OFF_CLR));
+    gen_emit(e, port_fall());
     gen_delay(e, c->low - 1U);
-    gen_emit(e, t_str(R_ONE, R_PORT, OFF_SET));
+    gen_emit(e, port_rise());
     // The subs and a taken bne put the next fall four cycles after the delay.
     const uint32_t gap = high > 4U ? high - 4U : 0U;
     gen_delay(e, gap);
@@ -514,8 +494,9 @@ GEN_PATH static uint32_t clock_loop(struct gen_emitter* e, const struct gen_cfg*
 }
 
 GEN_PATH static void emit_enable(struct gen_emitter* e) {
-    gen_emit(e, t_str(R_FOUR, R_PORT, OFF_DIRSET));
-    gen_emit(e, t_str(R_TXEN, R_PORT, OFF_SET));
+    for (uint32_t i = 0U; i < PORT_DIRECTION_STORES; i++) {
+        gen_emit(e, port_take(i));
+    }
 }
 
 /** Returns the acknowledge in `ack`'s instruction and the count left. */
@@ -535,7 +516,7 @@ GEN_PATH static void emit_fail(struct gen_emitter* e, const struct gen_cfg* c, b
     // A protocol error backs off a whole data phase, then takes the wire back.
     clock_loop(e, c, 32U + 1U, since + 4U);
     emit_enable(e);
-    gen_emit(e, t_strb(R_ONE, R_GPIO, OFF_B_SWDIO));
+    gen_emit(e, port_high());
     gen_emit_branch(e, T_AL, LABEL_EXIT);
 
     gen_bind(e, LABEL_WAIT_FAULT);
@@ -548,11 +529,11 @@ GEN_PATH static void emit_fail(struct gen_emitter* e, const struct gen_cfg* c, b
     } else {
         emit_enable(e);
         if (c->data_phase) {
-            gen_emit(e, t_strb(R_ZERO, R_GPIO, OFF_B_SWDIO));
-            clock_loop(e, c, 32U + 1U, after + 3U);
+            gen_emit(e, port_low());
+            clock_loop(e, c, 32U + 1U, after + PORT_DIRECTION_STORES + 1U);
         }
     }
-    gen_emit(e, t_strb(R_ONE, R_GPIO, OFF_B_SWDIO));
+    gen_emit(e, port_high());
 
     gen_bind(e, LABEL_EXIT);
     if (c->masked) {
@@ -584,7 +565,7 @@ GEN_PATH static bool emit_function(struct gen_emitter* e, const struct gen_cfg* 
     }
     uint32_t first_fall = 0U;
     for (uint32_t i = 0U; i < s->q.n; i++) {
-        if (s->q.ev[i].insn == t_str(R_FOUR, R_PORT, OFF_MPIN)) {
+        if (s->q.ev[i].insn == port_fall_with(R_SWDIO)) {
             first_fall = s->q.ev[i].cycle;
             break;
         }
@@ -597,12 +578,7 @@ GEN_PATH static bool emit_function(struct gen_emitter* e, const struct gen_cfg* 
 
     gen_emit(e, t_push(0x4FF0U)); // r4-r11, lr
     gen_emit(e, t_mov(R_COUNT, 2U));
-    gen_load_const(e, R_GPIO, (uint32_t)DBGIF_GPIO);
-    gen_load_const(e, R_PORT, PORT_BASE);
-    gen_emit(e, t_mov_imm(R_ONE, SWCLK));
-    gen_emit(e, t_mov_imm(R_ZERO, 0U));
-    gen_emit(e, t_mov_imm(R_FOUR, SWDIO));
-    gen_load_const(e, R_TXEN, TXEN);
+    port_setup(e);
     // Nothing says how long ago the last rising edge was.
     gen_delay(e, high);
 
@@ -611,7 +587,7 @@ GEN_PATH static bool emit_function(struct gen_emitter* e, const struct gen_cfg* 
     uint32_t since = length - s->last_rise;
     if (b.idle_loop) {
         since = clock_loop(e, c, c->idle, since);
-        gen_emit(e, t_strb(R_ONE, R_GPIO, OFF_B_SWDIO));
+        gen_emit(e, port_high());
         since++;
     }
     if (c->masked) {
@@ -707,6 +683,7 @@ GEN_PATH __attribute__((noinline)) bool swd_gen_build(const struct swd_gen_confi
         (config->idle_cycles > 255U)) {
         return false;
     }
+    port_use(config);
     uint32_t period = config->period < SWD_GEN_READ_PERIOD_MIN ? SWD_GEN_READ_PERIOD_MIN : config->period;
     uint32_t low = period / 2U;
     struct swd_gen_info info;
@@ -744,8 +721,7 @@ GEN_PATH __attribute__((noinline)) bool swd_gen_build(const struct swd_gen_confi
         return false;
     }
     swd_gen_info = info;
-    // Only SWCLK and SWDIO answer a masked-port store. Nothing else in the image uses MPIN.
-    DBGIF_GPIO->MASK[0] = ~(SWCLK | SWDIO);
+    port_claim();
     // The code was written as data; the core has to fetch what is there now.
     __DSB();
     __ISB();
@@ -759,6 +735,10 @@ GEN_PATH __attribute__((noinline)) bool swd_gen_build(const struct swd_gen_confi
 uint32_t swd_gen_clock_hz = DAP_DEFAULT_SWJ_CLOCK;
 struct swd_gen_info swd_gen_info;
 uint32_t swd_gen_latency = SWD_GEN_LATENCY_DEFAULT;
+#ifdef PROBE_RP2350
+uint32_t swd_gen_swclk;
+uint32_t swd_gen_swdio;
+#endif
 swd_gen_fn swd_gen_read;
 swd_gen_fn swd_gen_write;
 
@@ -786,6 +766,10 @@ struct swd_gen_config swd_gen_inputs(void) {
         .data_phase = DAP_Data.swd_conf.data_phase,
         .idle_cycles = DAP_Data.transfer.idle_cycles,
         .stall = gen_stall,
+#ifdef PROBE_RP2350
+        .swclk = swd_gen_swclk,
+        .swdio = swd_gen_swdio,
+#endif
     };
 }
 

@@ -28,6 +28,10 @@ void sweep(void) {
     static const uint32_t hz[] = {100000, 1000000, 3750000, 10000000, 11538462, 12500000, 13636364, 15000000,
                                   16666667, 18750000, 21428572, 25000000, 30000000, 37500000, 50000000};
     char line[64];
+#ifdef PROBE_RP2350
+    swd_gen_swclk = 10U;
+    swd_gen_swdio = 11U;
+#endif
     for (unsigned stall = 0; stall <= 2; stall += 2)
     for (unsigned t = 1; t <= 4; t++)
     for (unsigned d = 0; d <= 1; d++)
@@ -61,6 +65,7 @@ void sweep(void) {
         *p = 0;
         out(line);
     }
+#ifndef PROBE_RP2350
     // The DAP's place in the chain (count, index) and the idle cycles after each transfer change
     // only the transfers: every latency at the first, the default latency at the rest.
     static const uint8_t chains[][3] = {{1, 0, 0}, {2, 1, 3}, {3, 0, 5}, {5, 3, 40}};
@@ -99,4 +104,5 @@ void sweep(void) {
         *q = 0;
         out(line);
     }
+#endif
 }
