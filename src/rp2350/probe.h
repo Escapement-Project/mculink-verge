@@ -37,6 +37,9 @@ struct probe {
     /** Core 0 has let go of the target's wires since core 1 last looked, so its session is over. */
     volatile bool let_go[TARGETS];
 
+    /** An enum power_cycle (src/rp2350/power_cycle.h). */
+    volatile uint8_t power_cycle;
+
     /** For core 0's LED: a command has come, and for each target, its host says it is connected. */
     volatile uint8_t led_activity;
     volatile bool led_connected[TARGETS];
@@ -57,6 +60,9 @@ void core1_start(void);
 /** Core 0: stops core 1 where it is, which leaves the place in probe.core1. Only a reset starts it
  *  again. */
 void core1_sample(void);
+
+/** Core 0: asks core 1 for a power cycle. False if the board can't, or while one runs. */
+bool power_cycle_ask(bool erase);
 
 /** Core 0: restarts the probe from its loop, after leaving the bus. Modes as in src/reboot.h. */
 void restart_request(uint8_t mode);

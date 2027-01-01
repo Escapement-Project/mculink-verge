@@ -42,7 +42,7 @@ add_dependencies(verge_rp2350 fw_version)
 set(DAP_SRC ${VERGE}/external/CMSIS-DAP/Firmware/Source)
 set(TINYUSB ${VERGE}/external/tinyusb/src)
 set(OURS
-  main.c core1.c target.c console.c led.c usb_descriptors.c
+  main.c core1.c power_cycle.c target.c console.c led.c usb_descriptors.c
   ${VERGE}/src/dap_dispatch.c
   ${VERGE}/src/dap_vendor.c
   ${VERGE}/src/gen.c

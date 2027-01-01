@@ -31,6 +31,7 @@ from rp2350_sim import HARD_FAULT, Chip, SwDp  # noqa: E402
 
 # src/rp2350/board.h
 SWCLK, SWDIO, RESET, POWER, CONSOLE_TX = (2, 10), (3, 11), (1, 9), (6, 14), (4, 12)
+BUTTON = 18
 UART_OF = (1, 0)
 DPIDR = (0x6BA0_2477, 0x4C01_3477)
 AVAILABLE, FULL, STALL, PID = 1 << 10, 1 << 15, 1 << 11, 1 << 13
@@ -214,6 +215,71 @@ class Host:
         return list(struct.unpack_from(f"<{count}I", reply, 4))
 
 
+class PowerController:
+    """Cuts both supplies once its button has been down for 10 s, and gives target 1 its own back after
+    100 ms. Target 2's comes from target 1's program. Asleep, with the supplies off, a press wakes it."""
+
+    def __init__(self, bench: "Bench"):
+        self.bench, self.chip = bench, bench.chip
+        self.works = True
+        self.asleep = False
+        self.back_after: int | None = 100_000
+        self.dies_after: list[int] = []  # how long after each start target 1's program cuts its own supply
+        self.pressed_at: int | None = None
+        self.off_at: int | None = None
+        self.dies_at: int | None = None
+        self.alive_at = 0  # when target 1's debug port answers again
+        self.held = False  # in reset
+        self.cuts = self.starts = 0
+        self.step = 1
+        self.presses: list[int] = []
+
+    def look(self) -> None:
+        chip, now = self.chip, self.chip.microseconds
+        down = chip.pins.drives(BUTTON) == 1
+        if down and self.pressed_at is None:
+            self.pressed_at = now
+        if not down and self.pressed_at is not None:
+            self.presses.append(now - self.pressed_at)
+            self.pressed_at = None
+        step = 1000 if down or self.off_at is not None else 20 if self.starts else 1
+        if step != self.step:
+            self.step = chip.timer_step = step
+
+        held = chip.pins.drives(RESET[0]) == 0
+        powered = chip.pins.outside[POWER[0]]
+        if self.held and not held and powered:
+            self.starts += 1
+            self.alive_at = now + 5000
+            self.dies_at = now + self.dies_after.pop(0) if self.dies_after else None
+        self.held = held
+        self.bench.dp[0].dead = held or not powered or now < self.alive_at
+
+    def turn(self) -> None:
+        chip, now = self.chip, self.chip.microseconds
+        if self.pressed_at is not None and self.works and self.off_at is None and now - self.pressed_at >= 10_000_000 and self.cuts <= len(self.presses):
+            self.cut()
+        elif self.pressed_at is not None and self.asleep and now - self.pressed_at >= 96_000:
+            self.asleep = False
+            chip.board(POWER[0], 1)
+        elif self.dies_at is not None and now >= self.dies_at:
+            self.dies_at = None
+            self.off()
+        elif self.off_at is not None and self.back_after is not None and now - self.off_at >= self.back_after:
+            self.off_at = None
+            chip.board(POWER[0], 1)
+        self.look()
+
+    def cut(self) -> None:
+        self.cuts += 1
+        self.off_at = self.chip.microseconds
+        self.off()
+
+    def off(self) -> None:
+        for pin in POWER:
+            self.chip.board(pin, 0)
+
+
 class Bench:
     """The probe on a board, watched for what it may never do."""
 
@@ -226,6 +292,7 @@ class Bench:
         self.broken: list[str] = []
         self.driven: set[int] = set()
         self.late = [0, 0]
+        self.power = PowerController(self)
         self.chip.on_pins = self._watch
         self.chip.on_turn = self._watch_time
         self.host = Host(self.chip)
@@ -233,11 +300,17 @@ class Bench:
     def wires(self, target: int) -> tuple[int, ...]:
         return SWCLK[target], SWDIO[target], RESET[target], CONSOLE_TX[target]
 
+    def _resting(self, target: int) -> set[int]:
+        """Target 1's reset, held low while the power is cut. A low wire feeds nothing."""
+        cutting = self.power.pressed_at is not None or self.power.off_at is not None
+        return {RESET[0]} if target == 0 and cutting and self.chip.pins.drives(RESET[0]) == 0 else set()
+
     def _watch(self) -> None:
+        self.power.look()
         pins = self.chip.pins
         driven = {pin for pin in range(30) if pins.drives(pin) is not None}
         for target in range(2):
-            new = (driven - self.driven) & set(self.wires(target))
+            new = (driven - self.driven) & set(self.wires(target)) - self._resting(target)
             # Power can go between the look at it and the store that turns a pad on.
             just_fell = self.chip.turns - self.chip.fell.get(POWER[target], -9) <= 2
             if new and not pins.outside[POWER[target]] and not just_fell:
@@ -251,10 +324,11 @@ class Bench:
     def _watch_time(self) -> None:
         """Every wire let go within two turns of the power going, which is 800 instructions, and within
         ten of the computer."""
+        self.power.turn()
         chip = self.chip
         for target in range(2):
             powered = chip.pins.outside[POWER[target]]
-            if self.drives(target) and not (powered and chip.awake()):
+            if set(self.drives(target)) - self._resting(target) and not (powered and chip.awake()):
                 self.late[target] += 1
                 if self.late[target] > (10 if powered else 2):
                     why = "the computer went" if powered else "it lost its power"
@@ -268,6 +342,9 @@ class Bench:
     def finish(self) -> None:
         for target, dp in enumerate(self.dp):
             self.broken += [f"target {target + 1}: {problem}" for problem in dp.problems]
+        short = [press for press in self.power.presses if press < 10_000_000]
+        if short:
+            self.broken.append(f"the power button pressed for {short} us, which target 1's program sees")
         assert not self.broken, "; ".join(dict.fromkeys(self.broken))
 
 
@@ -594,6 +671,115 @@ def check_power_dip(elf: str) -> str:
         tried += 1
     bench.finish()
     return f"{tried} moments"
+
+
+def cycle_power(bench: Bench, erase: bool, turns: int = 40_000) -> int:
+    """Asks for a power cycle, and waits for the outcome."""
+    host = bench.host
+    assert host.control(0x40, 6, int(erase)) == b"", "refused"
+    assert host.control(0x40, 6, 0) is None, "a second one accepted while one runs"
+    for _ in range(turns // 20):
+        bench.chip.run(20)
+        if (state := host.control(0xC0, 6, 0, 0, 1)[0]) >= 5:
+            return state
+    raise AssertionError("the power cycle never ended")
+
+
+DONE, NOT_CUT, NOT_BACK, NOT_ERASED = 5, 6, 7, 8  # src/rp2350/power_cycle.h
+
+
+def check_power_cycle(elf: str) -> str:
+    """The targets' power goes, with no wire left high, and comes back, and target 1 starts again. A power
+    controller that doesn't act is reported."""
+    bench = Bench(elf)
+    chip, host, power = bench.chip, bench.host, bench.power
+    host.connect()
+    for target in range(2):
+        assert host.attach(target, 10_000_000) == DPIDR[target]
+        host.power_up(target)
+    host.write(0, 0x2000_0000, [1, 2, 3])
+    high: set[int] = set()
+    watch = chip.on_pins
+
+    def see() -> None:
+        watch()
+        if power.pressed_at is not None:
+            high.update(pin for target in range(2) for pin in bench.wires(target) if chip.pins.drives(pin) == 1)
+
+    chip.on_pins = see
+    assert cycle_power(bench, erase=False) == DONE
+    assert (power.cuts, power.starts, bench.dp[0].erases) == (1, 1, []), "not one cut and one start, without an erase"
+    assert not high, f"GPIO{sorted(high)} high while the power was being cut"
+    assert chip.pins.drives(BUTTON) is None and chip.pins.drives(RESET[0]) is None, "button or reset still driven"
+    chip.wait(6000)  # the debug port's own start
+    assert host.attach(0, 10_000_000) == DPIDR[0], "no session afterwards"
+    host.power_up(0)
+    assert host.read(0, 0x2000_0000, 3) == [1, 2, 3]
+    bench.finish()
+
+    bench = Bench(elf)
+    bench.host.connect()
+    bench.power.works = False
+    assert cycle_power(bench, erase=True) == NOT_CUT and not bench.dp[0].erases
+    assert bench.power.presses[0] >= 15_000_000
+    bench.finish()
+
+    bench = Bench(elf)
+    bench.host.connect()
+    bench.power.back_after = None
+    assert cycle_power(bench, erase=True) == NOT_BACK and not bench.dp[0].erases
+    bench.finish()
+
+    # Core 1 stopped in the middle of a press, as a fault would stop it.
+    bench = Bench(elf)
+    bench.host.connect()
+    assert bench.host.control(0x40, 6, 0) == b""
+    bench.chip.run_until(lambda: bench.chip.pins.drives(BUTTON) == 1, "the button pressed")
+    assert bench.host.control(0x40, 5) == b""
+    bench.chip.run(10)
+    assert bench.chip.pins.drives(BUTTON) is None, "the button stays pressed once core 1 has stopped"
+
+    bench = Bench(elf, targets=1)
+    bench.host.connect()
+    assert bench.host.control(0x40, 6, 0) is None, "accepted on a board without the button"
+    bench.chip.run(100)
+    assert not bench.power.presses and bench.power.pressed_at is None
+    bench.finish()
+    return "restarted, and refused without the button"
+
+
+def check_power_erase(elf: str) -> str:
+    """Target 1 erased as it starts: also if an erase fails once, and if its program cuts its own supply
+    before the probe gets to it."""
+    for fails, dies, wanted, cuts in ((0, [], DONE, 1), (1, [], DONE, 1), (9, [], NOT_ERASED, 1), (0, [5200], DONE, 2), (0, [5200] * 9, NOT_ERASED, 3)):
+        bench = Bench(elf)
+        dp, power = bench.dp[0], bench.power
+        bench.host.connect()
+        dp.memory[0] = 7
+        dp.erase_fails = fails
+        power.dies_after = dies
+        outcome = cycle_power(bench, erase=True)
+        assert outcome == wanted, f"outcome {outcome} after {fails} failed erases and {cuts} cuts: {dp.erases}"
+        assert power.cuts == cuts, f"{power.cuts} cuts"
+        if wanted == DONE:
+            assert not dp.memory and dp.erases[-3:] == ["erase", "hard reset", "release"], dp.erases
+            assert dp.erases[:-3] == ["erase", "pin reset", "release"] * fails, dp.erases
+        bench.finish()
+
+    bench = Bench(elf)  # some other chip, whose access port 2 is not for erasing
+    bench.host.connect()
+    bench.dp[0].control_idr = 0x8477_0001
+    assert cycle_power(bench, erase=True) == NOT_ERASED and not bench.dp[0].erases, f"wrote {bench.dp[0].erases} to an unknown access port"
+    bench.finish()
+
+    # The program has put the power controller to sleep, and the button wakes it long before it cuts.
+    bench = Bench(elf, powered=())
+    bench.host.connect()
+    bench.power.asleep = True
+    assert cycle_power(bench, erase=True) == DONE and "erase" in bench.dp[0].erases
+    assert bench.power.cuts == 1, "let go of the button before the power controller restarted"
+    bench.finish()
+    return "erased, and tried again where that failed"
 
 
 def check_fault(elf: str) -> str:

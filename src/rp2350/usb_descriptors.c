@@ -199,12 +199,30 @@ static bool restart(uint8_t rhport, uint8_t stage, tusb_control_request_t const*
     return true;
 }
 
+static bool power_cycle_request(uint8_t rhport, uint8_t stage, tusb_control_request_t const* request) {
+    if (request->wIndex != 0U) {
+        return false;
+    }
+    if ((request->bmRequestType == 0xC0U) && (request->wValue == 0U) && (request->wLength >= 1U)) {
+        static uint8_t state;
+        state = probe.power_cycle;
+        return (stage != CONTROL_STAGE_SETUP) || tud_control_xfer(rhport, request, &state, sizeof state);
+    }
+    if ((request->bmRequestType != 0x40U) || (request->wValue > 1U) || (request->wLength != 0U)) {
+        return false;
+    }
+    // Asked for here and not once the request is over, so that the computer learns of a refusal.
+    return (stage != CONTROL_STAGE_SETUP) || (power_cycle_ask(request->wValue == 1U) && tud_control_status(rhport, request));
+}
+
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const* request) {
     switch (request->bRequest) {
     case DAP_SHARED_CORE1_STATUS_REQUEST:
         return status_request(rhport, stage, request);
     case DAP_SHARED_CORE1_SAMPLE_REQUEST:
         return sample_request(rhport, stage, request);
+    case POWER_CYCLE_REQUEST:
+        return power_cycle_request(rhport, stage, request);
     case REBOOT_USB_VENDOR_REQUEST:
         return restart(rhport, stage, request);
     case REQUEST_MICROSOFT:

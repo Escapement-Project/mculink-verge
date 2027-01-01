@@ -46,7 +46,8 @@ static uint32_t fitted = 1U;
 
 uint32_t target_count(void) { return fitted; }
 
-/** Writes the whole pad, its isolation included, which a reset leaves on. */
+/** Writes the whole pad, its isolation included, which a reset leaves on. The bank's VOLTAGE_SELECT stays
+ *  as a reset leaves it, for 2.5 V and up: its other setting can damage a chip run at those. */
 static void pad(uint32_t pin, uint32_t value) { pads_bank0_hw->io[pin] = value; }
 
 static void function(uint32_t pin, gpio_function_t which) { io_bank0_hw->io[pin].ctrl = which << IO_BANK0_GPIO0_CTRL_FUNCSEL_LSB; }
@@ -279,4 +280,46 @@ void target_reset(uint32_t run) {
     sio_hw->gpio_oe_set = target_masks.reset;
     pad(w->reset, PAD_RESET);
     still_usable();
+}
+
+/* -- the power button ----------------------------------------------------------------------------- */
+
+/** The power controller acts after 10 s. A supply that is off well before then went by itself, and may
+ *  come back by itself: the button also wakes a power controller that target 1's program sent to sleep. */
+#define CUT_US 5000000U
+#define BUTTON_US 15000000U
+/** For a supply that stays off for as long as the button is down. */
+#define BACK_US 1000000U
+
+enum power_cycle target_cut_power(void) {
+    // Core 0 lets go of everything first. A wire left high could feed its target through the cut.
+    while (probe.usable[0] || probe.usable[1]) {
+    }
+    uint32_t const button = 1UL << POWER_BUTTON_PIN;
+    sio_hw->gpio_clr = target_masks.reset;
+    sio_hw->gpio_set = button;
+    sio_hw->gpio_oe_set = target_masks.reset | button;
+    function(POWER_BUTTON_PIN, GPIO_FUNC_SIO);
+    pad(POWER_BUTTON_PIN, DRIVE_MA(4MA));
+
+    uint32_t start = time_us_32();
+    uint32_t down;
+    bool cut = false;
+    bool powered;
+    do {
+        // A low wire feeds nothing, so reset stays down without power. Core 0 lets go of it with the
+        // others when the power falls.
+        pad(target_wires[0].reset, PAD_RESET);
+        busy_wait_us_32(1000U);
+        powered = target_powered(0U);
+        down = time_us_32() - start;
+        cut = cut || (!powered && (down >= CUT_US));
+    } while (!(cut && powered) && (down < BUTTON_US));
+    pad(POWER_BUTTON_PIN, PAD_LET_GO); // the board pulls it down
+
+    start = time_us_32();
+    while (!powered && ((time_us_32() - start) < BACK_US)) {
+        powered = target_powered(0U);
+    }
+    return !cut ? POWER_CYCLE_NOT_CUT : !powered ? POWER_CYCLE_NOT_BACK : POWER_CYCLE_DONE;
 }

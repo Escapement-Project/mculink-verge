@@ -5,6 +5,7 @@
 #include "pico/multicore.h"
 #include "hardware/structs/m33_eppb.h"
 #include "hardware/structs/m33.h"
+#include "hardware/structs/pads_bank0.h"
 #include "hardware/structs/scb.h"
 #include "hardware/structs/sio.h"
 #include "hardware/sync.h"
@@ -15,6 +16,7 @@
 #include "dap_core.h"
 #include "dap_dispatch.h"
 #include "led.h"
+#include "power_cycle.h"
 #include "probe.h"
 #include "target.h"
 
@@ -39,8 +41,11 @@ static void wake_core0(void) {
     multicore_doorbell_set_other_core(DOORBELL_WORK);
 }
 
-/** Runs the command that came first, of those ready. False if none is. */
+/** Runs the command that came first, of those ready. False if none is. A power cycle goes before them. */
 static bool serve_one(void) {
+    if (power_cycle_task()) {
+        return true;
+    }
     uint32_t t = TARGETS;
     struct turn next;
     uint32_t seq = 0U;
@@ -102,6 +107,7 @@ static bool serve_one(void) {
         for (;;) {
         }
     }
+    pads_bank0_hw->io[POWER_BUTTON_PIN] = PADS_BANK0_GPIO0_OD_BITS; // nothing else would let go of it
     probe.core1.cfsr = m33_hw->cfsr;
     probe.core1.hfsr = m33_hw->hfsr;
     probe.core1.bfar = m33_hw->bfar;

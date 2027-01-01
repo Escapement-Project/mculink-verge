@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "board.h"
+#include "power_cycle.h"
 
 /** Core 0, before USB and core 1 start: the pins, and which targets the board has. */
 void target_pins_init(void);
@@ -46,6 +47,11 @@ void target_attach(void);
 void target_detach(void);
 /** DAP_SWJ_Pins' nRESET: 0 holds the target in reset, 1 lets it run. */
 void target_reset(uint32_t run);
+
+/** For power_cycle.c, with target 1 selected and probe.power_cycle at POWER_CYCLE_CUTTING. Holds target 1
+ *  in reset and presses the power button until the power has gone and come back. Leaves target 1 in
+ *  reset, for target_detach to let go of. */
+enum power_cycle target_cut_power(void);
 
 /** The selected target's SWCLK, SWDIO and reset, as GPIO masks. */
 struct target_masks {

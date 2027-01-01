@@ -98,7 +98,13 @@ uv run tools/rp2350_image.py build-rp2350/verge_rp2350.elf
 ```
 
 To flash it, hold the probe's boot button while you plug it in, and copy `verge_rp2350.uf2` to the drive
-that appears.
+that appears. Once it runs this firmware, `uv run tools/rp2350_probe.py bootloader` does the same without
+the button.
+
+`tools/rp2350_probe.py` can also restart the probe, reset target 1 by its pin, and switch the targets'
+power off and on. With `--erase` the probe erases target 1, an nRF54LM20, as it starts. That gets back a
+chip whose program cuts its own supply. On Linux, the script needs write access to the USB device,
+`1209:0001`.
 
 `tools/rp2350_image.py` runs the whole image, both cores, in the emulator. A simulated computer
 enumerates it and debugs two targets through it, and takes their power, or itself, away in the middle of

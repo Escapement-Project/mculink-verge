@@ -17,6 +17,7 @@
 #include "DAP.h"
 #include "console.h"
 #include "led.h"
+#include "power_cycle.h"
 #include "probe.h"
 #include "reboot.h"
 #include "target.h"
@@ -115,6 +116,15 @@ void tud_mount_cb(void) {
     ring_core1();
 }
 
+bool power_cycle_ask(bool erase) {
+    if ((target_count() < TARGETS) || power_cycle_runs(probe.power_cycle)) {
+        return false;
+    }
+    probe.power_cycle = erase ? POWER_CYCLE_ASKED_TO_ERASE : POWER_CYCLE_ASKED;
+    ring_core1();
+    return true;
+}
+
 /* -- restart ---------------------------------------------------------------------------------------- */
 
 /** Long enough off the bus for the host to see it. */
@@ -155,7 +165,7 @@ int main(void) {
             tud_task();
         }
         bool const usb = tud_mounted() && !tud_suspended();
-        target_watch(usb && (restart_mode == REBOOT_NONE));
+        target_watch(usb && (restart_mode == REBOOT_NONE) && (probe.power_cycle != POWER_CYCLE_CUTTING));
         for (uint8_t t = 0U; t < target_count(); t++) {
             if (unarmed[t]) {
                 arm(t);

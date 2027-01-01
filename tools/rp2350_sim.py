@@ -48,12 +48,19 @@ def rom_code(name: str) -> int:
 
 
 class SwDp:
-    """A target's SW-DP with one MEM-AP, answering `latency` cycles after each rising edge."""
+    """A target's SW-DP with one MEM-AP, answering `latency` cycles after each rising edge. Access port 2
+    is the control access port of Nordic's nRF54L."""
 
     def __init__(self, dpidr: int, latency: int):
         self.dpidr, self.latency = dpidr, latency
         self.memory: dict[int, int] = {}
         self.stuck = False  # every AP access answers WAIT
+        self.dead = False  # without power, or in reset
+        self.erasing = 0  # how many more reads of ERASEALLSTATUS find it busy
+        self.erase_fails = 0  # how many erases end in an error
+        self.erase_status = 0
+        self.control_idr = 0x3288_0000
+        self.erases: list[str] = []  # what CTRL-AP was told
         # The latest (cycle, level); None lets go. At fast clocks several are on their way at once.
         self.launched: collections.deque = collections.deque([(0, None)], maxlen=32)
         self.transfers = self.edges = 0
@@ -77,6 +84,12 @@ class SwDp:
     def rise(self, now: int, wire: int, driven: bool) -> None:
         """A rising edge. `wire` is SWDIO's level, `driven` whether the probe drives it."""
         self.edges += 1
+        if self.dead:
+            self._reset()
+            self.state = "lost"
+            self._ones = 0
+            self.launched.append((now, None))
+            return
         self._ones = self._ones + 1 if driven and wire else 0
         if self._ones >= 50:  # a line reset, until the line goes low
             self._reset()
@@ -137,6 +150,9 @@ class SwDp:
             return {0x0: self.dpidr, 0x4: self.ctrl | (self.ctrl & 0x5000_0000) << 1, 0x8: 0, 0xC: self.posted}[self.address]
         before = self.posted
         register = self.select & 0xF0 | self.address
+        if self.select >> 24 == 2:
+            self.posted = {0x08: self._erase_state, 0xFC: lambda: self.control_idr}.get(register, lambda: 0)()
+            return before
         if register == 0x0C:
             self.posted = self.memory.get(self.tar, 0)
             self._step()
@@ -150,6 +166,8 @@ class SwDp:
                 self.ctrl = word
             elif self.address == 0x8:
                 self.select = word
+        elif self.select >> 24 == 2:
+            self._control(self.select & 0xF0 | self.address, word)
         elif self.address == 0x0:
             self.csw = word
         elif self.address == 0x4:
@@ -157,6 +175,30 @@ class SwDp:
         elif self.address == 0xC:
             self.memory[self.tar] = word
             self._step()
+
+    def _erase_state(self) -> int:
+        if self.erasing:
+            self.erasing -= 1
+            if not self.erasing:
+                self.erase_status = 3 if self.erase_fails else 1
+                self.erase_fails = max(0, self.erase_fails - 1)
+            return 2
+        return self.erase_status
+
+    def _control(self, register: int, word: int) -> None:
+        """A write to CTRL-AP. An erase takes effect with the hard reset after it."""
+        if register == 0x04 and word == 1:
+            self.erasing = 20
+            self.erases.append("erase")
+        elif register == 0x00 and word in (0, 2, 4):
+            if self.erasing:
+                self.problems.append("a reset in the middle of an erase")
+            if word == 2 and self.erase_status == 1:
+                self.memory.clear()
+            self.erase_status = 0
+            self.erases.append({0: "release", 2: "hard reset", 4: "pin reset"}[word])
+        else:
+            self.problems.append(f"CTRL-AP {register:#x} = {word:#x}")
 
     def _step(self) -> None:
         if self.csw & 0x30 == 0x10:
@@ -336,6 +378,7 @@ class Chip:
         self.turns = 0  # of `run`
         self.fell: dict[int, int] = {}  # the turn each of the board's pins last fell in
         self.microseconds = 0
+        self.timer_step = 1  # by how much a look at the timer moves it on, to get through a long wait
         self.engine = Engine(fetch_bus=rp2350_fetch_bus, data_bus=rp2350_data_bus)
         self.engine_from: int | None = None
         self.next: int | None = None
@@ -455,7 +498,7 @@ class Chip:
         block, offset = address & ~0x3FFF, address & 0x3FFF
         if block in (TIMER0, TIMER0 & ~0x3FFF):
             if offset in (0x0C, 0x28):
-                self.microseconds += 1
+                self.microseconds += self.timer_step
                 return self.microseconds & 0xFFFF_FFFF
             if offset in (0x08, 0x24):
                 return self.microseconds >> 32
@@ -505,6 +548,8 @@ class Chip:
                 if value >> (4 * i + 2) & 1:
                     self.pins.edges &= ~(1 << 8 * word + i)
             return
+        if block == PADS and offset == 0 and value & 1:
+            raise AssertionError("the pads set to 1.8 V inputs, on a board that runs them at 2.8 V or more")
         if block == PADS and 4 <= offset < 4 + 4 * 48:
             before = self.pins.pads[offset // 4 - 1]
         after = (value, before ^ value, before | value, before & ~value)[how]

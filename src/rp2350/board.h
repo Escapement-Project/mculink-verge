@@ -7,13 +7,18 @@
  *     power       GPIO6, high while it has any   GPIO14
  *     console     GPIO4 to it, GPIO5 from it     GPIO12, GPIO13
  *
- * GPIO25 is the LED, lit high. Nothing but a series resistor sits in any wire, so no pin has a buffer
+ * GPIO25 is the LED, lit high. On a board with both targets, GPIO18 high presses the button of its power
+ * controller. After 10 s that cuts every supply for about 100 ms, and anything shorter is a press like a
+ * finger's, which target 1's program sees.
+ *
+ * Nothing but a series resistor sits in any wire, so no pin has a buffer
  * to turn. A target without power is fed by any wire the probe drives, so the probe lets go of all of
  * a target's wires while its power pin is low (src/rp2350/target.c).
  *
  * Target 2's reset, when high, also connects a second supply to it, which is too weak to run it. So the
  * probe raises it only while GPIO14 is high, and strongly, since the board's own controller may hold it
- * low. A board can leave target 2 out, with GPIO14 low and GPIO9 open. The same image runs on both.
+ * low. A high power pin is not proof of a supply: a session's own SWCLK and SWDIO, high between commands,
+ * may hold target 1's up after the supply has gone. A board can leave target 2 out, with GPIO14 low and GPIO9 open. The same image runs on both.
  */
 #ifndef BOARD_H
 #define BOARD_H
@@ -40,6 +45,7 @@ static constexpr struct target_wires target_wires[TARGETS] = {
     {.swclk = 10, .swdio = 11, .reset = 9, .power = 14, .console_tx = 12, .console_rx = 13, .uart = 0, .reset_high = true, .power_wait_ms = 500},
 };
 
+#define POWER_BUTTON_PIN 18U
 #define LED_PIN 25U
 
 #endif
