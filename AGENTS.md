@@ -34,7 +34,8 @@ the ARM reference, with `GENERATED_WIRE` off. It holds every image to its baseli
 each generated image to its compiler's ARM paths on every `tools/equiv.py` matrix, and the
 reference images' cJTAG frames to `tools/jtagcheck.py`'s wire rules. Two more gcc images get fewer
 checks: one with `CODE_LAB` gets `tools/image.py` alone, and one with `SWD_ONLY` the SWD wire and the
-parts of `tools/image.py` that apply.
+parts of `tools/image.py` that apply. The image in `src/rp2350` builds with gcc and runs whole, in
+`tools/rp2350_image.py`.
 `ninja -C <build> check` checks one image only.
 
 **Keep the "Limits" table in docs/wires.md current.** It is the record of the fastest each transport
@@ -42,6 +43,11 @@ runs, ours beside stock's. A change that moves one of ours, faster or slower, up
 the same commit, and says where the new figure comes from in MEASUREMENTS.md's "Where the Limits
 figures come from". Stock's entries marked "not measured yet" are filled when a bench run measures
 them; none is filled from a guess.
+
+**`src/rp2350` shares the command code.** `src/DAP_config.h`, `src/led.h` and `src/hot.h` hand over to
+its versions under `PROBE_RP2350`. A variable added to the command code belongs to one target there, and
+goes in its file's `per_target` table, or is shared, and goes in `SHARED` in `tools/rp2350_image.py`. The
+check names one that is in neither.
 
 **Keep BUSES.md current.** It maps every master's accesses to the AHB matrix ports and says which
 ports each timed window uses. A new peripheral access, DMA channel or buffer in another SRAM bank

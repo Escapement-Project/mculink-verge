@@ -31,6 +31,10 @@
 #ifndef LED_H
 #define LED_H
 
+#ifdef PROBE_RP2350
+#include "rp2350/led.h"
+#else
+
 #include <stdint.h>
 
 #include "dap_shared.h"
@@ -79,5 +83,7 @@ static inline void led_vcom(void) {
  *  timers, so call after board_clocks_init; the Pro's LEDs need the board, so after
  *  board_read_straps. */
 void led_init(void);
+
+#endif
 
 #endif

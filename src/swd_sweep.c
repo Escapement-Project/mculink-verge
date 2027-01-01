@@ -8,6 +8,7 @@
 #include "cjtag.h"
 #include "energy_monitor.h"
 #include "gen.h"
+#include "per_target.h"
 #include "swd_connect.h"
 #include "swd_dp.h"
 #include "swd_gen.h"
@@ -41,6 +42,13 @@ static struct known known[KNOWN_TARGETS];
 static uint32_t known_count;
 /** The clock the host last asked for, to tell a change from the same one again. */
 static uint32_t asked_hz;
+
+#ifdef PROBE_RP2350
+const struct per_target swd_sweep_per_target[] = {
+    PER_TARGET(swd_sweep_last), PER_TARGET(swd_sweep_automatic), PER_TARGET(swd_sweep_line), PER_TARGET(swd_sweep_reclocked),
+    PER_TARGET(known),          PER_TARGET(known_count),         PER_TARGET(asked_hz),       PER_TARGET_END,
+};
+#endif
 
 static uint32_t sweep_words[SWEEP_READS];
 

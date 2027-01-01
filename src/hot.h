@@ -25,7 +25,12 @@
 #ifndef HOT_H
 #define HOT_H
 
+#ifdef PROBE_RP2350
+// The whole image runs from SRAM there.
+#define HOT_PATH __attribute__((noinline))
+#else
 #define HOT_PATH __attribute__((noinline, section(".ramfunc")))
+#endif
 
 /** The code every command runs through on CPU 1, outside the transfer loops: the loop, the
  *  dispatch, the block wrappers and what they call each command. In SRAM after every transfer

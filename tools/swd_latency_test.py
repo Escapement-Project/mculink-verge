@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SOURCES = ("swd_gen.c", "swd_gen.h", "swd_port.h", "swd_port_lpc55.h", "gen.c", "gen.h", "hot.h", "thumb.h", "latency.h", "swd_connect.h")
+SOURCES = ("swd_gen.c", "swd_gen.h", "swd_port.h", "swd_port_lpc55.h", "gen.c", "gen.h", "hot.h", "per_target.h", "thumb.h", "latency.h", "swd_connect.h")
 HARNESS = ("DAP_config.h", "DAP.h")
 GEN_BASE = ["-DSWD_GEN_BASE=0x38100000U", "-DJTAG_GEN_BASE=0x38100000U"]
 

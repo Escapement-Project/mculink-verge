@@ -123,7 +123,7 @@ def main() -> int:
             raise SystemExit(f"{tool} is not installed")
     with tempfile.TemporaryDirectory() as work:
         for name in ("swd_gen.c", "swd_gen.h", "swd_port.h", "swd_port_lpc55.h", "swd_port_rp2350.h", "jtag_gen.c",
-                     "jtag_gen.h", "gen.c", "gen.h", "hot.h", "thumb.h"):
+                     "jtag_gen.h", "gen.c", "gen.h", "hot.h", "per_target.h", "thumb.h"):
             shutil.copy(os.path.join(SRC, name), work)
         for name in os.listdir(HARNESS):
             shutil.copy(os.path.join(HARNESS, name), work)

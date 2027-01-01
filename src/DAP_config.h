@@ -31,6 +31,10 @@
 #ifndef DAP_CONFIG_H_
 #define DAP_CONFIG_H_
 
+#ifdef PROBE_RP2350
+#include "rp2350/DAP_config.h"
+#else
+
 
 //**************************************************************************************************
 /**
@@ -755,5 +759,6 @@ __STATIC_INLINE uint8_t RESET_TARGET (void) {
 
 ///@}
 
+#endif
 
 #endif /* DAP_CONFIG_H_ */

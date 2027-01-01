@@ -64,8 +64,8 @@ done; done
 
 ## Outside the Nix shell
 
-The gate also needs the host's gcc and clang, with lld, clang-tidy and LLVM's tools, and
-qemu-system-arm. Another compiler's images can miss the baselines without anything being wrong with
+The gate also needs the host's gcc and clang, with lld, clang-tidy and LLVM's tools,
+qemu-system-arm, picotool, and the Pico SDK, which `PICO_SDK_PATH` names. Another compiler's images can miss the baselines without anything being wrong with
 your change.
 
 ## Building it another way
@@ -84,6 +84,29 @@ libraries, have no `.note.GNU-stack` section.
 
 Build from a git checkout. The build string comes from `git describe`, and without git it's
 `unknown`.
+
+## The image for Verge's own probe design
+
+`src/rp2350` is a second firmware image, for a probe of Verge's own design with an RP2354A and two SWD
+targets. `src/rp2350/board.h` has its pins. It shares the command code and the SWD generator with the
+MCU-Link's image. Its build is a CMake project of its own, on the Pico SDK:
+
+```text
+cmake -S src/rp2350 -B build-rp2350 -G Ninja && ninja -C build-rp2350
+uv run tools/rp2350_image.py build-rp2350/verge_rp2350.elf
+```
+
+To flash it, hold the probe's boot button while you plug it in, and copy `verge_rp2350.uf2` to the drive
+that appears.
+
+`tools/rp2350_image.py` runs the whole image, both cores, in the emulator. A simulated computer
+enumerates it and debugs two targets through it, and takes their power, or itself, away in the middle of
+a command. It fails if the probe drives a wire of a target that has no power. `tools/rp2350_sim.py`
+models the chip: pads, SIO, USB, DMA and the bootrom's functions. It can't show whether the clocks, the
+oscillator or the analogue side of a pin work.
+
+`tools/swd_port_test.py` holds this chip's generated SWD to the LPC55S69's, in `tools/m33.py`'s timing
+engine, which knows both chips' buses.
 
 ## The ARM reference build
 

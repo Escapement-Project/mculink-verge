@@ -36,6 +36,9 @@
 #include "jtag_dp.h"
 #include "led.h"
 #include "swd_dp.h"
+#ifdef PROBE_RP2350
+#include "rp2350/target.h"
+#endif
 
 #ifdef GENERATED_WIRE
 #include "swd_gen.h"
@@ -57,6 +60,14 @@ extern uint32_t arm_DAP_ProcessCommand(const uint8_t* request, uint8_t* response
 __attribute__((noinline)) static uint32_t arm_command(const uint8_t* request, uint8_t* response) {
     const bool connect = *request == ID_DAP_Connect;
     uint32_t result;
+#ifdef PROBE_RP2350
+    if (connect && !target_ready()) {
+        // Driving the wires of a target without power would feed it through them.
+        response[0] = ID_DAP_Connect;
+        response[1] = DAP_PORT_DISABLED;
+        return (2U << 16) | 2U;
+    }
+#endif
 #ifdef GENERATED_WIRE
     swd_sweep_watch(request);
 #if (DAP_JTAG != 0)

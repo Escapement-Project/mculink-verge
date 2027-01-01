@@ -13,6 +13,7 @@ order. Everything it needs about the future is the code itself, read from memory
 causal: no instruction's timing depends on one that issues after it.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -38,6 +39,17 @@ def bus_of(address: int) -> str:
     if address >= 0xE0000000:
         return PPB
     return S_AHB
+
+
+def rp2350_fetch_bus(_address: int) -> str:
+    """Raspberry Pi routes every fetch to one port of the core and every load and store to the other,
+    whatever the address (RP2350 datasheet 3.7.2.1.1, UNCROSS_I_D). So code in SRAM never meets a
+    GPIO access there, as it does on the LPC55S69 outside SRAMX."""
+    return C_AHB
+
+
+def rp2350_data_bus(address: int) -> str:
+    return PPB if address >= 0xE0000000 else S_AHB
 
 
 @dataclass(slots=True)
@@ -122,6 +134,9 @@ class Insn:
 @dataclass
 class Engine:
     params: Params = field(default_factory=Params)
+    # Which bus a fetch takes, and which a load or store. The LPC55S69's by default.
+    fetch_bus: Callable[[int], str] = bus_of
+    data_bus: Callable[[int], str] = bus_of
 
     def __post_init__(self):
         self.reset()
@@ -150,7 +165,7 @@ class Engine:
 
     # -- fetch -------------------------------------------------------------
     def _claim_fetch(self, word: int, earliest: int) -> int:
-        bus = bus_of(word)
+        bus = self.fetch_bus(word)
         cycle = earliest if earliest > self.fetch_free else self.fetch_free
         if self.params.queue_halfwords is not None:
             # Everything before the last queue_halfwords halfwords up to this word's end has to
@@ -186,7 +201,7 @@ class Engine:
         while self.fetch_word <= word:
             w = self.fetch_word
             slot = self._claim_fetch(w, 0)
-            if bus_of(w) == S_AHB:
+            if self.fetch_bus(w) == S_AHB:
                 latency = self.params.fetch_to_issue_sram
             else:
                 latency = self.params.fetch_to_issue + (self.params.flash_fetch if w < 0x04000000 else 0)
@@ -221,7 +236,7 @@ class Engine:
                 delta = p.redirect_cond
             else:
                 delta = p.redirect_indirect
-            prev_bus = bus_of(prev.address)
+            prev_bus = self.fetch_bus(prev.address)
             latency = p.fetch_to_issue_sram if prev_bus == S_AHB else p.fetch_to_issue
             ready_self = self.arrived.get((prev.address + prev.size - 2) & ~3, self.current_issue)
             redirect = self.current_issue + delta + (p.redirect_paired if self.paired else 0)
@@ -289,7 +304,7 @@ class Engine:
     def access(self, address: int, write: bool) -> int:
         """The cycle the current instruction's next data access takes its bus."""
         p = self.params
-        bus = bus_of(address)
+        bus = self.data_bus(address)
         at = self.current_issue + self.accesses
         if bus == PPB:
             ready = self.last_sahb + p.ppb_after_sahb

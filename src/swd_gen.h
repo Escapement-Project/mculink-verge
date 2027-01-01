@@ -9,13 +9,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/** Where the generated code lives: the lower half of SRAMX, which src/jtag_gen.c's code shares
- * (see gen_owner) and src/code_lab.c does not.
+/** Where the generated code lives. On the LPC55S69 the lower half of SRAMX, which src/jtag_gen.c's code
+ * shares (see gen_owner) and src/code_lab.c does not. On the RP2350 the selected target's part of
+ * SRAM4 to SRAM7, which hold nothing else: nobody's access then delays a fetch.
  * tools/gen_host builds the generator elsewhere and puts it at an address of its own. */
+#define SWD_GEN_SIZE 0x4000U
+#ifdef PROBE_RP2350
+#define SWD_GEN_ARENAS 0x20040000U
+extern uint32_t swd_gen_base;
+#endif
 #ifndef SWD_GEN_BASE
+#ifdef PROBE_RP2350
+#define SWD_GEN_BASE swd_gen_base
+#else
 #define SWD_GEN_BASE 0x04000000U
 #endif
-#define SWD_GEN_SIZE 0x4000U
+#endif
 
 /** A write clock is three instructions: two edges and the next bit's extraction. */
 #define SWD_GEN_PERIOD_MIN 3U

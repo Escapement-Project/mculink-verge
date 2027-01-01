@@ -25,6 +25,8 @@
           pkgs.qemu
           pkgs.cmake
           pkgs.ninja
+          # Turns the image for Verge's own probe design into a UF2.
+          pkgs.picotool
           pkgs.git
           pkgs.python3
           pkgs.uv
@@ -33,6 +35,9 @@
         # The firmware's clang, unwrapped: the wrapper's host flags would change the image.
         # CMakeLists.txt and tools/gen_host.py take it from here.
         VERGE_CROSS_CLANG = "${llvm.clang-unwrapped}/bin/clang";
+
+        # src/rp2350/CMakeLists.txt builds on it.
+        PICO_SDK_PATH = "${pkgs.pico-sdk}/lib/pico-sdk";
 
         # uv runs the checks on this Python rather than downloading one.
         UV_PYTHON = "${pkgs.python3}/bin/python3";

@@ -13,8 +13,7 @@ what each writes in tools/m33.py's timing engine against a target that answers b
 - every sample on the bit it was meant for, and no clock shorter than the period asked for;
 - no store to any pin but the pair's, and PRIMASK clear at the end.
 
-The LPC's own wire is held to ARM's by tools/equiv.py. Timing is the engine's: the RP2350 fetches code
-and reaches SIO on separate buses, as the LPC does with its code in SRAMX.
+The LPC's own wire is held to ARM's by tools/equiv.py. Timing is the engine's, with each chip's buses.
 
     uv run tools/swd_port_test.py
     uv run tools/swd_port_test.py --swclk-input    with SWCLK's pad input left on, which has to fail
@@ -40,12 +39,13 @@ from unicorn import arm_const as arm  # noqa: E402
 
 from cycles import TimedSwdTarget, decode_instruction  # noqa: E402
 from host_resources import available_cpus  # noqa: E402
-from m33 import Engine  # noqa: E402
+from m33 import Engine, rp2350_data_bus, rp2350_fetch_bus  # noqa: E402
 
 SRC = os.path.join(HERE, "..", "src")
 SOURCES = ("swd_gen.c", "swd_gen.h", "swd_port.h", "swd_port_lpc55.h", "swd_port_rp2350.h", "gen.c", "gen.h",
-           "hot.h", "thumb.h")
-CODE, RAM, STACK, RETURN = 0x0400_0000, 0x2000_0000, 0x2000_8000, 0x0400_7F00
+           "hot.h", "per_target.h", "thumb.h")
+RAM, STACK = 0x2000_0000, 0x2000_8000
+RETURN = 0x7F00  # from the start of the code
 OK, WAIT, FAULT, ERROR, NO_ACK = 1, 2, 4, 8, 7
 READ_PACKET, WRITE_PACKET = 0x87, 0xAB  # DP reads and writes of register 0x4, as swd_gen_packet makes them
 TRANSFERS = 3
@@ -58,7 +58,11 @@ class Lpc55:
     swdio: int = 2
     txen: int = 28
     base: int = 0x3818_0000
+    code: int = 0x0400_0000  # SRAMX
     flags = ()
+
+    def engine(self) -> Engine:
+        return Engine()
 
     def store(self, wire: "Wire", offset: int, size: int, value: int) -> None:
         clk, dio = 1 << self.swclk, 1 << self.swdio
@@ -87,7 +91,11 @@ class Rp2350:
     swdio: int
     swclk_input: bool = False
     base: int = 0xD002_0000
+    code: int = 0x2004_0000  # SRAM4
     flags = ("-DPROBE_RP2350",)
+
+    def engine(self) -> Engine:
+        return Engine(fetch_bus=rp2350_fetch_bus, data_bus=rp2350_data_bus)
 
     def store(self, wire: "Wire", offset: int, size: int, value: int) -> None:
         pair = 1 << self.swclk | 1 << self.swdio
@@ -127,15 +135,15 @@ class Wire:
         self.at = 0
         self.rises: list[tuple[int, int | None]] = []  # cycle, and SWDIO's level while the probe drives it
         self.falls: list[int] = []
-        self.engine = Engine()
+        self.engine = chip.engine()
         self.next: int | None = None  # the address after the last instruction
         uc = self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         uc.ctl_set_cpu_model(arm.UC_CPU_ARM_CORTEX_M33)
-        uc.mem_map(CODE, 0x8000)
-        uc.mem_write(CODE, code)
+        uc.mem_map(chip.code, 0x8000)
+        uc.mem_write(chip.code, code)
         uc.mem_map(RAM, 0x1_0000)
         uc.mmio_map(chip.base, 0x4000, self._load, None, self._store, None)
-        uc.hook_add(UC_HOOK_CODE, self._issue, begin=CODE, end=CODE + 0x7FFF)
+        uc.hook_add(UC_HOOK_CODE, self._issue, begin=chip.code, end=chip.code + 0x7FFF)
 
     def out(self, value: int, mask: int) -> None:
         level = self.level & ~mask | value & mask
@@ -180,10 +188,10 @@ class Wire:
         uc = self.uc
         uc.mem_write(RAM, b"".join(word.to_bytes(4, "little") for word in words))
         for register, value in ((arm.UC_ARM_REG_SP, STACK), (arm.UC_ARM_REG_R0, packet), (arm.UC_ARM_REG_R1, RAM),
-                                (arm.UC_ARM_REG_R2, TRANSFERS), (arm.UC_ARM_REG_LR, RETURN | 1)):
+                                (arm.UC_ARM_REG_R2, TRANSFERS), (arm.UC_ARM_REG_LR, (self.chip.code + RETURN) | 1)):
             uc.reg_write(register, value)
-        uc.emu_start((CODE + entry) | 1, RETURN, count=400_000)
-        assert uc.reg_read(arm.UC_ARM_REG_PC) & ~1 == RETURN, "did not return"
+        uc.emu_start((self.chip.code + entry) | 1, self.chip.code + RETURN, count=400_000)
+        assert uc.reg_read(arm.UC_ARM_REG_PC) & ~1 == self.chip.code + RETURN, "did not return"
         assert uc.reg_read(arm.UC_ARM_REG_PRIMASK) & 1 == 0, "returned with interrupts masked"
         read = uc.mem_read(RAM, 4 * TRANSFERS)
         return (uc.reg_read(arm.UC_ARM_REG_R0), uc.reg_read(arm.UC_ARM_REG_R1),

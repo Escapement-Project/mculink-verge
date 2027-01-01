@@ -35,6 +35,7 @@
 #include "DAP.h"
 #include "gen.h"
 #include "hot.h"
+#include "per_target.h"
 #include "swd_port.h"
 #include "thumb.h"
 
@@ -736,6 +737,7 @@ uint32_t swd_gen_clock_hz = DAP_DEFAULT_SWJ_CLOCK;
 struct swd_gen_info swd_gen_info;
 uint32_t swd_gen_latency = SWD_GEN_LATENCY_DEFAULT;
 #ifdef PROBE_RP2350
+uint32_t swd_gen_base;
 uint32_t swd_gen_swclk;
 uint32_t swd_gen_swdio;
 #endif
@@ -749,6 +751,15 @@ static bool built_ok;
 static bool current;
 uint32_t swd_gen_builds;
 uint32_t swd_gen_failures;
+
+#ifdef PROBE_RP2350
+const struct per_target swd_gen_per_target[] = {
+    PER_TARGET(swd_gen_base),  PER_TARGET(swd_gen_swclk), PER_TARGET(swd_gen_swdio), PER_TARGET(swd_gen_clock_hz),
+    PER_TARGET(swd_gen_info),  PER_TARGET(swd_gen_latency), PER_TARGET(swd_gen_read),  PER_TARGET(swd_gen_write),
+    PER_TARGET(built),         PER_TARGET(built_once),    PER_TARGET(built_ok),      PER_TARGET(current),
+    PER_TARGET_END,
+};
+#endif
 
 /** The shortest period no faster than the clock asked for. */
 static uint32_t period_for(uint32_t hz) {

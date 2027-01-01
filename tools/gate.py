@@ -10,11 +10,13 @@ An optimisation that holds under one compiler has been seen not to under the oth
 It runs in three stages, and the steps inside a stage run at once:
 
 1. The host checks and the image builds. With gcc's default image come two more gcc images, one
-   with CODE_LAB and one SWD_ONLY. A build fails if it compiles or links anything with unaligned
-   access allowed.
+   with CODE_LAB and one SWD_ONLY, and the image for Verge's own probe design (src/rp2350), which
+   needs the Pico SDK. An MCU-Link build fails if it compiles or links anything with unaligned access
+   allowed.
 2. The checks on the built images:
    - each image's `ninja check`, and tools/image.py alone for the CODE_LAB image: its checks
      need the option, and nothing else in it differs;
+   - the probe design's image, run against a simulated computer and two targets;
    - each generated image's cJTAG and JTAG clocks against targets that answer by time, at every
      period up to 40 cycles and three longer ones, and all of its clocks the same way built for
      energy capture's stall;
@@ -79,6 +81,7 @@ HOST_CHECKS = (
 IMAGES = [(toolchain, codegen) for toolchain in ("gcc", "clang") for codegen in (False, True)]
 # Built as gcc's default image with one option on, and the target that checks it.
 VARIANTS = (("lab", ("-DCODE_LAB=ON",), "check_image"), ("swd", ("-DSWD_ONLY=ON",), "check"))
+RP2350 = os.path.join(BUILD, "rp2350")
 TIMED_WIRES = ("cjtag", "cjtag2", "cjtag5", "cjtag6", "jtag", "raw")
 
 
@@ -147,6 +150,15 @@ def build_image(
             directory if ok else None, toolchain, codegen, variant)
 
 
+def build_rp2350(jobs: int) -> tuple[bool, str, float]:
+    started = time.monotonic()
+    ok, output, _ = run(["cmake", "--fresh", "-S", "src/rp2350", "-B", RP2350, "-G", "Ninja"])
+    if ok:
+        ok, more, _ = run(["ninja", "-C", RP2350, "-j", str(jobs)])
+        output += more
+    return ok, output, time.monotonic() - started
+
+
 def main() -> int:
     summary, _, rest = __doc__.partition("\n")
     parser = argparse.ArgumentParser(description=summary, epilog=rest.strip("\n"),
@@ -176,6 +188,7 @@ def main() -> int:
     if args.part == "host":
         images = []
     variants = list(VARIANTS) if ("gcc", True) in images else []
+    rp2350 = bool(variants)
     generated_images = sum(codegen for _, codegen in images)
     generator_jobs = 1
     if run_host and cpu_count >= 4:
@@ -184,7 +197,7 @@ def main() -> int:
         generator_jobs = 4
     host_check_count = len(HOST_CHECKS) if run_host else 0
     build_jobs = max(1, (cpu_count - min(host_check_count, cpu_count) - (generator_jobs - 1))
-                     // max(1, len(images) + len(variants)))
+                     // max(1, len(images) + len(variants) + rp2350))
     # Wide runners share one clock pool; small runners reuse outer task slots per wire.
     pool_all_wires = cpu_count >= 16
     if pool_all_wires and generated_images:
@@ -201,7 +214,7 @@ def main() -> int:
              if label == GENERATOR_CHECK else check_args)
             for label, check_args in HOST_CHECKS
         ]
-    initial_workers = min(len(host_checks) + len(images) + len(variants),
+    initial_workers = min(len(host_checks) + len(images) + len(variants) + rp2350,
                           max(1, cpu_count - reserved_generator_workers))
     with concurrent.futures.ThreadPoolExecutor(max_workers=initial_workers) as pool:
         initial.update({pool.submit(run, args): label for label, args in host_checks})
@@ -209,6 +222,8 @@ def main() -> int:
                         for toolchain, codegen in images})
         initial.update({pool.submit(build_image, "gcc", True, build_jobs, cycles_jobs, variant): None
                         for variant in variants})
+        if rp2350:
+            initial[pool.submit(build_rp2350, build_jobs)] = "build rp2350"
         built_variants = []
         for future in concurrent.futures.as_completed(initial):
             label = initial[future]
@@ -221,12 +236,15 @@ def main() -> int:
                     built.append((toolchain, codegen, directory))
             else:
                 ok, output, seconds = result
+                rp2350 = rp2350 and (ok or label != "build rp2350")
             report(label, ok, output, seconds, failures)
 
     image_checks = [(f"emulator gate {name(toolchain, codegen)}", ["ninja", "-C", directory, "check"])
                     for toolchain, codegen, directory in built]
     image_checks += [(f"image checks {called}", ["ninja", "-C", directory, target])
                      for called, directory, target in built_variants]
+    if rp2350:
+        image_checks.append(("image checks rp2350", ["uv", "run", "tools/rp2350_image.py", os.path.join(RP2350, "verge_rp2350.elf")]))
     timed_images = [(toolchain, directory) for toolchain, codegen, directory in built if codegen]
     timed_checks = []
     if pool_all_wires and timed_images:
