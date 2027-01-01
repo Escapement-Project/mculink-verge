@@ -46,6 +46,7 @@ static void wake_core0(void) {
     MAILBOX->MBOXIRQ[DAP_CORE_MAILBOX_CPU0].IRQSET = DAP_CORE_MAILBOX_WAKE_MASK;
 }
 
+#ifndef SWD_ONLY
 /** Answer the Verge Aux request in dap_stage.aux (src/aux_slot.h), with the dispatch and size checks
  *  a CMSIS-DAP command gets. Out of the command path: it runs once a request, between commands. */
 __attribute__((noinline)) static void aux_serve(void) {
@@ -66,6 +67,7 @@ __attribute__((noinline)) static void aux_serve(void) {
     slot->state = AUX_SLOT_REPLY;
     wake_core0();
 }
+#endif
 
 /** A transport's next command, as dap_task finds it: the slot at the head of its request ring, the
  *  slot at the tail of its reply ring, and whether the first holds a command and the second is free.
@@ -85,11 +87,13 @@ __attribute__((always_inline)) static inline struct turn turn_of(volatile dap_tr
 }
 
 COMMAND_PATH static bool dap_task(void) {
+#ifndef SWD_ONLY
     // Ahead of the queue, so an aux request waits for the command running and no other.
     if (dap_stage.aux.state == AUX_SLOT_REQUEST) {
         aux_serve();
         return true;
     }
+#endif
     __DMB();
     struct turn const bulk = turn_of(&dap_shared.bulk);
     struct turn const hid = turn_of(&dap_shared.hid);

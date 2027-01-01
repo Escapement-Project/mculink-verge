@@ -77,7 +77,11 @@ This information includes:
 
 /// Indicate that JTAG communication mode is available at the Debug Port.
 /// This information is returned by the command \ref DAP_Info as part of <b>Capabilities</b>.
+#ifndef SWD_ONLY
 #define DAP_JTAG                1               ///< JTAG Mode: 1 = available, 0 = not available.
+#else
+#define DAP_JTAG                0               ///< JTAG Mode: 1 = available, 0 = not available.
+#endif
 
 /// Configure maximum number of JTAG devices on the scan chain connected to the Debug Access Port.
 /// This setting impacts the RAM requirements of the Debug Unit. Valid range is 1 .. 255.
@@ -115,7 +119,11 @@ This information includes:
 /// Indicate that UART Serial Wire Output (SWO) trace is available.
 /// This information is returned by the command \ref DAP_Info as part of <b>Capabilities</b>.
 /// Captured by DMA, not by ARM's SWO.c over a USART driver: see src/swo.c.
+#ifndef SWD_ONLY
 #define SWO_UART                1               ///< SWO UART:  1 = available, 0 = not available.
+#else
+#define SWO_UART                0               ///< SWO UART:  1 = available, 0 = not available.
+#endif
 
 /// Maximum SWO UART Baudrate.
 /// Requests above it are clamped to it. 30 MHz is the fastest the UART makes: the 150 MHz main

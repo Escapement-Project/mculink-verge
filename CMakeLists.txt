@@ -59,6 +59,16 @@ if(DEFINED SWD_CODEGEN OR DEFINED JTAG_CODEGEN)
     "SWD_CODEGEN and JTAG_CODEGEN are now one option, GENERATED_WIRE. Configure with "
     "-USWD_CODEGEN -UJTAG_CODEGEN, and -DGENERATED_WIRE=OFF for the ARM reference.")
 endif()
+# SWD and the consoles alone, for a probe whose board has nothing else: no JTAG or cJTAG, SWO, Verge
+# Aux, DIO, target voltage or power, energy capture, SPI or I2C. Each of those answers as a command
+# the probe doesn't have.
+option(SWD_ONLY "Leave out everything but SWD and the consoles" OFF)
+if(SWD_ONLY AND NOT GENERATED_WIRE)
+  message(FATAL_ERROR "SWD_ONLY needs GENERATED_WIRE: the ARM reference is the whole firmware's")
+endif()
+if(SWD_ONLY AND CODE_LAB)
+  message(FATAL_ERROR "CODE_LAB's instruments time every wire, so it cannot be built SWD_ONLY")
+endif()
 # Two bench instruments: vendor 0x88, which runs code the host sends, for the emulator's cost model
 # (src/code_lab.c), and vendor 0x87, which places SWD's read sample (src/sample_probe.c).
 option(CODE_LAB "Build the vendor 0x87 sample probe and 0x88 code lab" OFF)
@@ -92,6 +102,9 @@ set(FW_VERSION_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_version.h)
 set(FW_VARIANT "")
 if(NOT GENERATED_WIRE)
   string(APPEND FW_VARIANT "+armwire")
+endif()
+if(SWD_ONLY)
+  string(APPEND FW_VARIANT "+swd")
 endif()
 if(CODE_LAB)
   string(APPEND FW_VARIANT "+lab")
@@ -151,12 +164,17 @@ set(DAP_SRC ${DAP_TREE}/Firmware/Source)
 
 # CPU 0's image: USB, the console and the way back to the bootloader. Every DAP command runs in
 # CPU 1's image, which is built below and embedded here by src/core1_image.S.
+if(SWD_ONLY)
+  set(CORE0_BENCH_SOURCES "")
+else()
+  set(CORE0_BENCH_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/verge_aux.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/dio_edges.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/energy_stream.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/energy_integration.c)
+endif()
 target_sources(${PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/verge_aux.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/dio_edges.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/energy_stream.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/energy_integration.c
+  ${CORE0_BENCH_SOURCES}
   ${CMAKE_CURRENT_SOURCE_DIR}/src/dma0.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/core1_image.S
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mem.S
@@ -191,12 +209,18 @@ target_compile_definitions(${CORE1} PRIVATE CPU_LPC55S69JBD64_cm33_core1 SPI_RET
                                              I2C_RETRY_TIMES=1000000U I2C_MASTER_TRANSMIT_IGNORE_LAST_NACK=0U)
 
 set(MCUX_DRIVERS ${CMAKE_CURRENT_SOURCE_DIR}/external/tinyusb/hw/mcu/nxp/mcuxsdk-core/drivers)
-target_sources(${CORE1} PRIVATE src/energy_identity.c)
+if(NOT SWD_ONLY)
+  target_sources(${CORE1} PRIVATE src/energy_identity.c)
+endif()
 set(LPC55_DEVICE ${CMAKE_CURRENT_SOURCE_DIR}/external/tinyusb/hw/mcu/nxp/mcux-devices-lpc/LPC5500)
 
 # ARM's JTAG_DP.c, cJTAG included, is the ARM reference build's alone, behind Verge's vendor IDs
 # (src/cjtag_arm_shim.c). Each keeps its place in the list: link order moves GCC's LTO output.
-if(GENERATED_WIRE)
+if(SWD_ONLY)
+  set(SWD_DP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/swd_dp.c)
+  set(ARM_JTAG_SOURCES "")
+  set(VERGE_CJTAG_SOURCES "")
+elseif(GENERATED_WIRE)
   set(SWD_DP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/swd_dp.c)
   set(ARM_JTAG_SOURCES "")
   set(VERGE_CJTAG_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/cjtag.c
@@ -207,22 +231,29 @@ else()
   set(VERGE_CJTAG_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/cjtag_arm_shim.c)
   target_compile_definitions(${CORE1} PRIVATE ARM_CJTAG=1)
 endif()
+if(SWD_ONLY)
+  set(CORE1_BENCH_SOURCES "")
+  set(SWO_SOURCES "")
+else()
+  set(CORE1_BENCH_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/target_sense.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/energy_monitor.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/energy_stream.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/target_power.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/dio.c
+                          ${CMAKE_CURRENT_SOURCE_DIR}/src/pro_bus.c
+                          ${MCUX_DRIVERS}/lpadc/fsl_lpadc.c
+                          ${MCUX_DRIVERS}/flexcomm/spi/fsl_spi.c
+                          ${MCUX_DRIVERS}/flexcomm/fsl_flexcomm.c
+                          ${MCUX_DRIVERS}/flexcomm/i2c/fsl_i2c.c)
+  set(SWO_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/swo.c)
+endif()
 target_sources(${CORE1} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/core1_start.S
   ${CMAKE_CURRENT_SOURCE_DIR}/src/core1_main.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mem.S
   ${CMAKE_CURRENT_SOURCE_DIR}/src/board_pins.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ser_num.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/target_sense.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/energy_monitor.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/energy_stream.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/target_power.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/dio.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/pro_bus.c
-  ${MCUX_DRIVERS}/lpadc/fsl_lpadc.c
-  ${MCUX_DRIVERS}/flexcomm/spi/fsl_spi.c
-  ${MCUX_DRIVERS}/flexcomm/fsl_flexcomm.c
-  ${MCUX_DRIVERS}/flexcomm/i2c/fsl_i2c.c
+  ${CORE1_BENCH_SOURCES}
   ${LPC55_DEVICE}/LPC55S69/drivers/fsl_clock.c
   ${LPC55_DEVICE}/LPC55S69/drivers/fsl_reset.c
   ${DAP_SRC}/DAP.c
@@ -232,7 +263,7 @@ target_sources(${CORE1} PRIVATE
   ${SWD_DP_SOURCES}
   ${CMAKE_CURRENT_SOURCE_DIR}/src/dap_dispatch.c
   ${ARM_JTAG_SOURCES}
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/swo.c
+  ${SWO_SOURCES}
   )
 
 target_include_directories(${CORE1} PRIVATE
@@ -364,10 +395,12 @@ set(DAP_PACKET_COUNT ${REQUEST_SLOTS})
 if(GENERATED_WIRE)
   target_sources(${CORE1} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gen.c
                                   ${CMAKE_CURRENT_SOURCE_DIR}/src/swd_gen.c
-                                  ${CMAKE_CURRENT_SOURCE_DIR}/src/swd_sweep.c
-                                  ${CMAKE_CURRENT_SOURCE_DIR}/src/jtag_gen.c
-                                  ${CMAKE_CURRENT_SOURCE_DIR}/src/jtag_gen_dp.c
-                                  ${CMAKE_CURRENT_SOURCE_DIR}/src/jtag_sweep.c)
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/src/swd_sweep.c)
+  if(NOT SWD_ONLY)
+    target_sources(${CORE1} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/jtag_gen.c
+                                    ${CMAKE_CURRENT_SOURCE_DIR}/src/jtag_gen_dp.c
+                                    ${CMAKE_CURRENT_SOURCE_DIR}/src/jtag_sweep.c)
+  endif()
   target_compile_definitions(${CORE1} PRIVATE GENERATED_WIRE=1)
 endif()
 
@@ -413,6 +446,7 @@ foreach(_target ${PROJECT_NAME} ${CORE1})
     DAP_PACKET_COUNT_OVERRIDE=${REQUEST_SLOTS}U
     CORE1_RAM_ORIGIN=${CORE1_RAM_ORIGIN}U
     CORE1_RAM_LENGTH=${CORE1_RAM_LENGTH}U
+    $<$<BOOL:${SWD_ONLY}>:SWD_ONLY=1>
     )
   target_include_directories(${_target} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -590,12 +624,18 @@ if(UV_EXECUTABLE)
   if(CODE_LAB)
     list(APPEND IMAGE_CHECK_ARGS --code-lab)
   endif()
+  set(WIRE_CHECK_ARGS "")
+  if(SWD_ONLY)
+    list(APPEND IMAGE_CHECK_ARGS --swd-only)
+    set(WIRE_CHECK_ARGS --wire swd)
+  endif()
   add_custom_target(check_wire
     COMMAND ${UV_EXECUTABLE} run ${CMAKE_CURRENT_SOURCE_DIR}/tools/cycles.py
             --check $<TARGET_FILE:${CORE1}>
             --jobs ${CYCLES_CHECK_JOBS}
             --cpu ${CORE_CLOCK_MHZ}
             --config ${CMAKE_CURRENT_SOURCE_DIR}/src/DAP_config.h
+            ${WIRE_CHECK_ARGS}
     DEPENDS ${CORE1}
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Checking wire events against tools/baseline"

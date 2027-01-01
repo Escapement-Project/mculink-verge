@@ -433,7 +433,11 @@ int main(void) {
     reboot_clear_boot_mode();
     board_core_clock_init();
     board_clocks_init();
+#ifdef SWD_ONLY
+    dap_shared_init(&dap_shared, &dap_stage, nullptr);
+#else
     dap_shared_init(&dap_shared, &dap_stage, &energy_integration);
+#endif
     board_read_straps();
     // TinyUSB numbers vendor instances in the order the configuration declares the interfaces, and
     // src/usb_descriptors.c declares CMSIS-DAP v2 first and Verge Aux last.
@@ -448,7 +452,9 @@ int main(void) {
     vcom_init();
     NVIC_SetPriority(DMA0_IRQn, CPU0_PRIORITY);
     NVIC_EnableIRQ(DMA0_IRQn);
+#ifndef SWD_ONLY
     dio_edges_init(&energy_integration.stream, dap_shared.board, dap_shared.jumpers);
+#endif
     start_core1();
 
     board_init_after_tusb();

@@ -17,6 +17,9 @@ static constexpr uint32_t PRO_SPI_REQUEST_FIXED = 8U;
 static constexpr uint32_t PRO_I2C_REQUEST_FIXED = 10U;
 static constexpr uint32_t PRO_BUS_RESPONSE_FIXED = 4U;
 
+#ifdef SWD_ONLY
+static inline bool pro_bus_available(void) { return false; }
+#else
 /** Whether Pro SPI and I2C are available with the startup jumpers. */
 bool pro_bus_available(void);
 
@@ -25,5 +28,6 @@ bool pro_bus_available(void);
 
 /** Process vendor command 0x92: one I2C write, read, or write/read transaction. */
 [[nodiscard]] uint32_t pro_i2c_command(const uint8_t* request, uint8_t* response);
+#endif
 
 #endif

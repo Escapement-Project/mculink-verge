@@ -5,6 +5,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef SWD_ONLY
+static inline void target_power_init(void) {}
+static inline bool target_power_available(void) { return false; }
+#else
 #define TARGET_POWER_MODE_OFF 0U
 #define TARGET_POWER_MODE_ON 1U
 #define TARGET_POWER_MODE_READ 2U
@@ -23,5 +27,7 @@ bool target_power_available(void);
 
 /** A vendor command's handler (src/dap_vendor.c): the reply's length. */
 uint32_t target_power_command(const uint8_t* request, uint8_t* response);
+
+#endif
 
 #endif

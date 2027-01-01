@@ -6,6 +6,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef SWD_ONLY
+static inline void aux_init(bool present, uint8_t vendor_index) { (void)present, (void)vendor_index; }
+static inline bool aux_owns(uint8_t vendor_index) { return (void)vendor_index, false; }
+static inline void aux_received(const uint8_t* buffer, uint32_t length) { (void)buffer, (void)length; }
+static inline void aux_sent(void) {}
+static inline void aux_mount(void) {}
+static inline void aux_task(void) {}
+static inline bool aux_has_work(void) { return false; }
+#else
 /** Whether this configuration has the interface, and which TinyUSB vendor instance it is. Call
  *  before tusb_init. */
 void aux_init(bool present, uint8_t vendor_index);
@@ -26,5 +35,7 @@ void aux_task(void);
 
 /** Whether aux_task has something to do that no interrupt or mailbox raise will announce again. */
 bool aux_has_work(void);
+
+#endif
 
 #endif

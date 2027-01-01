@@ -602,7 +602,34 @@ CAPABILITY_BITS = {
 }
 
 
-def check_info(c: Checker, elf: str, packet_size: int, packet_count: int, swo: bool) -> None:
+# What an SWD_ONLY build answers to the commands it leaves out. ARM's handlers stay for JTAG's three
+# and refuse; the rest have no handler.
+SWD_ONLY_REFUSED = {
+    bytes([0x02, 2]): b"\x02\x00",  # DAP_Connect, JTAG
+    bytes([0x02, 3]): b"\x02\x00",  # DAP_Connect, cJTAG
+    bytes([0x14, 1, 1, 0]): b"\x14\xff",
+    bytes([0x15, 1, 4]): b"\x15\xff",
+    bytes([0x16, 0]): b"\x16\xff",
+} | {bytes([cmd]) + bytes(12): b"\xff"
+     for cmd in (*SWO_COMMANDS, 0x86, 0x87, 0x88, *range(0x8A, 0x98))}
+
+
+def check_swd_only(c: Checker, elf: str) -> None:
+    """An SWD_ONLY build refuses every command it leaves out, alone and in a batch, says so in
+    DAP_Info and in vendor 0x82, and still measures and reports its own generated wire."""
+    probe = Machine(elf, Target([0] * 64), restart_at=set(), model=Model())
+    for request, wanted in SWD_ONLY_REFUSED.items():
+        reply = probe.command(request)
+        c.check(reply == wanted, f"{request.hex()} answered {reply.hex()}, wanted {wanted.hex()}")
+    reply = probe.command(b"\x82")
+    flags, board = reply[7], 9 + reply[8]
+    c.check(flags == 0x08 and reply[board + 1 :] == bytes(12),
+            f"vendor 0x82 answers {reply.hex()}: an SWD_ONLY build has the generated SWD and nothing else")
+    c.check(probe.command(b"\x89" + bytes(4))[0] == 0x89, "vendor 0x89, the generated SWD, does not answer")
+    c.note(f"{len(SWD_ONLY_REFUSED)} requests for what the build leaves out refused")
+
+
+def check_info(c: Checker, elf: str, packet_size: int, packet_count: int, swo: bool, jtag: bool = True) -> None:
     probe = Machine(elf, Target([0] * 64), restart_at=set(), model=Model())
 
     def info(sub: int) -> bytes:
@@ -617,9 +644,9 @@ def check_info(c: Checker, elf: str, packet_size: int, packet_count: int, swo: b
     caps = info(0xF0)
     bits = caps[0] if caps else 0
     named = [n for b, n in CAPABILITY_BITS.items() if bits & (1 << b)]
-    for wanted in ("SWD", "JTAG", "atomic commands", "timestamps") + (("SWO UART",) if swo else ()):
+    for wanted in ("SWD", "atomic commands", "timestamps") + jtag * ("JTAG",) + swo * ("SWO UART",):
         c.check(wanted in named, f"DAP_Info does not claim {wanted}, which COMMANDS relies on")
-    for unwanted in ("UART port",) + (() if swo else ("SWO UART",)):
+    for unwanted in ("UART port",) + (not jtag) * ("JTAG",) + (not swo) * ("SWO UART",):
         c.check(unwanted not in named, f"DAP_Info claims {unwanted}, which is not implemented")
 
     product = info(DAP_ID_PRODUCT).rstrip(b"\x00").decode("ascii", "replace")

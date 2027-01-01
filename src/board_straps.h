@@ -50,7 +50,12 @@ static inline bool board_has_vcom2(uint8_t board, uint8_t jumpers) {
  *  wanted most. An on-board MCU-Link has none of them. */
 static inline bool board_has_aux(uint8_t board, uint8_t jumpers) {
     (void)jumpers;
+#ifdef SWD_ONLY
+    (void)board;
+    return false;
+#else
     return (board == BOARD_KIND_PRO) || (board == BOARD_KIND_PLAIN);
+#endif
 }
 
 /** CPU 0: read the straps into dap_shared's board and jumpers. Call after dap_shared_init and

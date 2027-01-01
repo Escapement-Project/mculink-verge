@@ -24,6 +24,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef SWD_ONLY
+static inline void dio_init(void) {}
+static inline bool dio_available(void) { return false; }
+#else
 #define DIO_GROUPS_MAX 4U
 
 typedef struct {
@@ -63,5 +67,7 @@ void dio_spi_end(void);
 
 /** A vendor command's handler (src/dap_vendor.c): the reply's length. */
 uint32_t dio_command(const uint8_t* request, uint8_t* response);
+
+#endif
 
 #endif

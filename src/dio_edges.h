@@ -36,6 +36,10 @@ static inline __attribute__((always_inline)) void cpu0_unmask(uint32_t basepri) 
     __set_BASEPRI(basepri);
 }
 
+#ifdef SWD_ONLY
+static inline void dio_edges_task(void) {}
+static inline bool dio_edges_waiting(void) { return false; }
+#else
 /** On a Pro with the DIO pins on, or the standalone MCU-Link, before CPU 1 starts: the pin
  *  interrupts, off until a stream asks for its pins. `stream` is the one they record for. Without
  *  energy capture it starts the stamping timer too, for DIO streams. */
@@ -55,5 +59,7 @@ bool dio_edges_stream_ready(void);
 /** The pins of `requested` a stream can report and, in `levels`, their levels now, then the
  *  stamping timer: mode 10's header, on CPU 0. */
 uint8_t dio_edges_pins(uint8_t requested, uint8_t* levels, uint32_t* stamp);
+
+#endif
 
 #endif

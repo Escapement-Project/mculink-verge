@@ -26,6 +26,12 @@
 #include "energy_pairs.h"
 #include "energy_samples.h"
 
+#ifdef SWD_ONLY
+static inline void energy_integrate_segment(bool took_a, bool took_b) { (void)took_a, (void)took_b; }
+static inline void energy_control_task(void) {}
+static inline void energy_range_retry_task(void) {}
+static inline bool energy_work_waiting(void) { return false; }
+#else
 
 /** The flag DMA0 raises as it completes segment `counted` of a capture: INTA for the ring's first
  *  half, INTB for the second (src/energy_monitor.c). */
@@ -172,5 +178,7 @@ __attribute__((always_inline)) static inline bool energy_work_waiting(void) {
     return (energy_rearm_wanted() && ((CTIMER2->TCR & CTIMER_TCR_CEN_MASK) != 0U)) ||
            (dap_shared.energy_control_request != dap_shared.energy_control_ack);
 }
+
+#endif
 
 #endif

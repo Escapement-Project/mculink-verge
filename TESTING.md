@@ -74,6 +74,10 @@ your change.
 elsewhere the `clang` on your path. `-DLTO=OFF` and `-DCMAKE_BUILD_TYPE=MinSizeRel` help to find out
 whether the compiler broke something. Beside the `.elf`, a build makes a `.hex` and a `.bin`.
 
+`-DSWD_ONLY=ON` leaves out everything but SWD and the consoles: JTAG and cJTAG, SWO, Verge Aux, DIO,
+the target's voltage and power, energy capture, SPI and I2C. It's for a probe whose board has none of
+them. The build is marked `+swd`, and its SWD is the same code.
+
 Two messages look worse than they are. CMake prints `IPO_SUPPORTED="NO"`, though link-time
 optimisation is on. The link warns that `_dvmd_tls.o` and `sbrk.o`, from the toolchain's own
 libraries, have no `.note.GNU-stack` section.

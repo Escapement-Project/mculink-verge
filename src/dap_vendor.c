@@ -24,8 +24,10 @@
 #include "sample_probe.h"
 #endif
 #ifdef GENERATED_WIRE
+#if (DAP_JTAG != 0)
 #include "jtag_gen.h"
 #include "jtag_sweep.h"
+#endif
 #include "swd_sweep.h"
 #endif
 #include "energy_monitor.h"
@@ -123,10 +125,12 @@ static_assert(CJTAG_INFO_FIXED + sizeof(FIRMWARE_VERSION) - 1U <= DAP_SHARED_HID
 #define CJTAG_EXT_CAP_ENERGY_RANGES (1U << 9)
 /// 0x90 mode 15 on Verge Aux: a DIO stream, on a board with DIO pins and no energy capture.
 #define CJTAG_EXT_CAP_DIO_STREAM (1U << 10)
-#ifdef GENERATED_WIRE
-#define CJTAG_CAPS_BUILT (CJTAG_CAP_SWD_CODEGEN | CJTAG_CAP_JTAG_CODEGEN)
+#ifdef SWD_ONLY
+#define CJTAG_CAPS_BUILT CJTAG_CAP_SWD_CODEGEN
+#elifdef GENERATED_WIRE
+#define CJTAG_CAPS_BUILT (CJTAG_CAP_TARGET_SENSE | CJTAG_CAP_SWD_CODEGEN | CJTAG_CAP_JTAG_CODEGEN)
 #else
-#define CJTAG_CAPS_BUILT 0U
+#define CJTAG_CAPS_BUILT CJTAG_CAP_TARGET_SENSE
 #endif
 
 static uint32_t info_command(const uint8_t* request, uint8_t* response) {
@@ -135,7 +139,7 @@ static uint32_t info_command(const uint8_t* request, uint8_t* response) {
     memcpy(out, CJTAG_INFO_MAGIC, sizeof(CJTAG_INFO_MAGIC) - 1U);
     out += sizeof(CJTAG_INFO_MAGIC) - 1U;
     *out++ = (uint8_t)CJTAG_INFO_VERSION;
-    *out++ = (uint8_t)(CJTAG_CAP_TARGET_SENSE | CJTAG_CAPS_BUILT |
+    *out++ = (uint8_t)(CJTAG_CAPS_BUILT |
                        (cJTAG_Active() ? CJTAG_CAP_OSCAN1_ACTIVE : 0U) | (dio_available() ? CJTAG_CAP_DIO : 0U) |
                        (target_power_available() ? CJTAG_CAP_TARGET_POWER : 0U));
     // The same string DAP_Info's product firmware version reports, so a host that knows
@@ -157,10 +161,15 @@ static uint32_t info_command(const uint8_t* request, uint8_t* response) {
                               (dio_available() ? CJTAG_EXT_CAP_DIO_AUX : 0U) |
                               ((dio_available() && !dap_shared.energy_available) ? CJTAG_EXT_CAP_DIO_STREAM : 0U);
     out = put_u32_le(out, extended);
+#if (DAP_JTAG != 0)
     out = put_u32_le(out, (board_kind != BOARD_KIND_ON_BOARD) ? CJTAG_FORMATS : 0U);
+#else
+    out = put_u32_le(out, 0U);
+#endif
     return (uint32_t)(out - response);
 }
 
+#if (DAP_JTAG != 0)
 static uint32_t jtag_format_command(const uint8_t* request, uint8_t* response) {
     // An on-board MCU-Link has no cJTAG: its map of formats is empty.
     response[1] = ((board_kind != BOARD_KIND_ON_BOARD) && cJTAG_Select(request[1])) ? DAP_OK : DAP_ERROR;
@@ -188,7 +197,7 @@ static uint32_t jtag_escape_command(const uint8_t* request, uint8_t* response) {
     }
     return 2U;
 }
-
+#endif
 
 bool dap_vendor_on_aux;
 
@@ -200,8 +209,10 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t* request, uint8_t* response) {
     switch (request[0]) {
     case ID_VENDOR_CJTAG_INFO:
         return info_command(request, response);
+#ifndef SWD_ONLY
     case ID_VENDOR_TARGET:
         return target_sense_command(request, response);
+#endif
 #ifdef CODE_LAB
     case ID_VENDOR_SAMPLE:
         return sample_probe_command(request, response);
@@ -211,15 +222,16 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t* request, uint8_t* response) {
 #ifdef GENERATED_WIRE
     case ID_VENDOR_SWD_GEN:
         return swd_sweep_command(request, response);
+#endif
+#if defined(GENERATED_WIRE) && (DAP_JTAG != 0)
     case ID_VENDOR_JTAG_GEN:
         return jtag_sweep_command(request, response);
     case ID_VENDOR_JTAG_PACING:
         return jtag_pacing_command(request, response);
-#endif
-#ifdef GENERATED_WIRE
     case ID_VENDOR_JTAG_LOG:
         return jtag_log_command(request, response);
 #endif
+#ifndef SWD_ONLY
     case ID_VENDOR_DIO:
         return dio_command(request, response);
     case ID_VENDOR_TARGET_POWER:
@@ -238,6 +250,7 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t* request, uint8_t* response) {
         return jtag_escape_command(request, response);
     case ID_VENDOR_JTAG_IDLE_CLOCK:
         return jtag_idle_clock_command(request, response);
+#endif
     default:
         // DAP_ProcessCommand hands this return value straight back to the host, so an id we
         // do not answer has to say so itself. A host that got its own id back would read

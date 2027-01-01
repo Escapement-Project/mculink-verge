@@ -64,7 +64,9 @@ __attribute__((noinline)) void board_read_straps(void) {
     }
     dap_shared.board = board;
     dap_shared.jumpers = jumpers;
+#ifndef SWD_ONLY
     dap_shared.energy_available = (board == BOARD_KIND_PRO) && strap_low(hw_ver_5);
+#endif
 }
 
 /** The boards this image runs on, numbered as BOARD_KIND_*, for verge: it reads this from the file

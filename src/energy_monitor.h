@@ -13,6 +13,14 @@
 #include "energy_samples.h"
 #include "energy_identity.h"
 
+#ifdef SWD_ONLY
+#define ENERGY_DMA_MASK 0UL
+
+static inline void energy_monitor_init(void) {}
+static inline void energy_monitor_calibrate(void) {}
+[[nodiscard]] static inline bool energy_monitor_hold(void) { return false; }
+static inline void energy_monitor_release(bool held) { (void)held; }
+#else
 /** What CTIMER2 paces pairs by and CTIMER4 stamps pairs, edges and markers with. ADC0 runs from the
  *  same PLL0 (TARGET_SENSE_ADC_DIVIDER), so a pair's length in its counts is exact. */
 #define ENERGY_TIMER_HZ PLL0_CLOCK_HZ
@@ -125,5 +133,7 @@ void energy_monitor_release(bool held);
 /** A vendor command's handler (src/dap_vendor.c): the reply's length. */
 uint32_t energy_command(const uint8_t* request, uint8_t* response);
 uint32_t energy_mark_command(const uint8_t* request, uint8_t* response);
+
+#endif
 
 #endif

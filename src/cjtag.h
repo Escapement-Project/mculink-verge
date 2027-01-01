@@ -23,6 +23,10 @@
 /** DAP_Connect's port for cJTAG, as the proposal numbers it. */
 #define CJTAG_PORT 3U
 
+#ifdef SWD_ONLY
+static inline bool cJTAG_Active(void) { return false; }
+static inline bool cJTAG_Connected(void) { return false; }
+#else
 /** DAP_JTAG_Format: the format port 3 frames in, SCNFMT 9, 10, 13 or 14. Taken on any connection or
  * none, and kept across DAP_Connect and DAP_Disconnect; OScan1 at power-up. Moves no pin. Restates the
  * tracked TAP as Run-Test/Idle after a frame outside Shift, so a host sends it again after anything
@@ -109,5 +113,7 @@ bool cJTAG_TapShift(void);
 
 /** DAP_Connect to port 1, which ends port 3's framing. Sends no TCKC period. */
 void cJTAG_Deactivate(void);
+
+#endif
 
 #endif

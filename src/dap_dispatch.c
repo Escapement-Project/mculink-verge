@@ -40,8 +40,10 @@
 #ifdef GENERATED_WIRE
 #include "swd_gen.h"
 #include "swd_sweep.h"
+#if (DAP_JTAG != 0)
 #include "jtag_gen.h"
 #include "jtag_sweep.h"
+#endif
 #endif
 
 extern uint32_t arm_DAP_ProcessCommand(const uint8_t* request, uint8_t* response);
@@ -57,6 +59,7 @@ __attribute__((noinline)) static uint32_t arm_command(const uint8_t* request, ui
     uint32_t result;
 #ifdef GENERATED_WIRE
     swd_sweep_watch(request);
+#if (DAP_JTAG != 0)
     jtag_sweep_watch(request);
     const uint32_t port = (connect && (request[1] == DAP_PORT_AUTODETECT)) ? DAP_DEFAULT_PORT : request[1];
     if (connect && ((port == DAP_PORT_JTAG) || ((port == CJTAG_PORT) && (board_kind != BOARD_KIND_ON_BOARD)))) {
@@ -73,6 +76,9 @@ __attribute__((noinline)) static uint32_t arm_command(const uint8_t* request, ui
         }
         result = arm_DAP_ProcessCommand(request, response);
     }
+#else
+    result = arm_DAP_ProcessCommand(request, response);
+#endif
 #else
     if (connect && (request[1] == CJTAG_PORT) && (board_kind == BOARD_KIND_ON_BOARD)) {
         // The port knows no boards: refused as the product image refuses it.
@@ -99,6 +105,7 @@ __attribute__((noinline)) static uint32_t arm_command(const uint8_t* request, ui
 
 COMMAND_PATH static uint32_t transfer_block(const uint8_t* request, uint8_t* response) {
 #ifdef GENERATED_WIRE
+#if (DAP_JTAG != 0)
     if (DAP_Data.debug_port == DAP_PORT_SWD) {
         return SWD_TransferBlock(request, response);
     }
@@ -114,6 +121,9 @@ COMMAND_PATH static uint32_t transfer_block(const uint8_t* request, uint8_t* res
     jtag_gen_learn(wire);
     return length;
 #else
+    return SWD_TransferBlock(request, response);
+#endif
+#else
     // ARM's DAP_TransferBlock, on ARM's SW_DP.c or JTAG_DP.c.
     return arm_DAP_ProcessCommand(request - 1, response - 1) - (1U << 16) - 1U;
 #endif
@@ -124,13 +134,18 @@ COMMAND_PATH static uint32_t transfer_block(const uint8_t* request, uint8_t* res
  *  no code, and this build has no ARM path to run it on. */
 static bool clock_generates(uint32_t hz) {
     uint32_t const period = ((CPU_CLOCK - 1U) / hz) + 1U;
+#if (DAP_JTAG != 0)
     return (period <= SWD_GEN_PERIOD_MAX) && (period <= JTAG_GEN_PERIOD_MAX);
+#else
+    return period <= SWD_GEN_PERIOD_MAX;
+#endif
 }
 
 /** A command whose wire runs on generated code and which has no failure of its own to report.
  *  When nothing could be generated, ARM's handler would answer DAP_OK over a wire it never drove:
  *  these answer DAP_ERROR before it runs. Transfers report the failure themselves. */
 static bool generation_refuses(const uint8_t* request) {
+#if (DAP_JTAG != 0)
     switch (*request) {
     case ID_DAP_JTAG_Sequence:
         return !jtag_gen_ready(jtag_gen_wire());
@@ -149,6 +164,9 @@ static bool generation_refuses(const uint8_t* request) {
     default:
         return false;
     }
+#else
+    return (*request == ID_DAP_WriteABORT) && (DAP_Data.debug_port == DAP_PORT_SWD) && !swd_gen_ready();
+#endif
 }
 
 /** `[command, DAP_ERROR]`. execute_one takes the length consumed from its own plan of the request,
@@ -166,6 +184,7 @@ __attribute__((always_inline)) static inline uint32_t generated_command(const ui
     if (generation_refuses(request)) {
         return refuse(request, response);
     }
+#if (DAP_JTAG != 0)
     if ((*request == ID_DAP_SWJ_Sequence) && (DAP_Data.debug_port == DAP_PORT_JTAG)) {
         // Raw output on port 2 or 3: one TCK period a bit, as ARM's, but TMS moves only while TCK is
         // low, where ARM's moves it with SWCLK still high: on cJTAG's pins that is an escape edge.
@@ -175,6 +194,7 @@ __attribute__((always_inline)) static inline uint32_t generated_command(const ui
         response[1] = DAP_OK;
         return ((2U + ((count + 7U) / 8U)) << 16) | 2U;
     }
+#endif
     if ((*request == ID_DAP_Transfer) && (DAP_Data.debug_port == DAP_PORT_SWD)) {
         if (swd_sweep_pending()) {
             return swd_sweep_connect(request, response);
@@ -182,6 +202,7 @@ __attribute__((always_inline)) static inline uint32_t generated_command(const ui
         *response = *request;
         return (1U << 16) + 1U + SWD_TransferCommand(request + 1, response + 1);
     }
+#if (DAP_JTAG != 0)
     if ((*request == ID_DAP_Transfer) && (DAP_Data.debug_port == DAP_PORT_JTAG)) {
         if (jtag_sweep_pending()) {
             uint32_t const result = jtag_sweep_connect(request, response);
@@ -193,6 +214,7 @@ __attribute__((always_inline)) static inline uint32_t generated_command(const ui
         jtag_gen_learn(jtag_gen_wire());
         return result;
     }
+#endif
     if (*request == ID_DAP_SWJ_Clock) {
         // ARM keeps only the delay it derives from the clock, and the generators want the clock.
         const uint32_t hz = read_u32_le(request + 1);
@@ -202,7 +224,9 @@ __attribute__((always_inline)) static inline uint32_t generated_command(const ui
         }
         if (hz != 0U) {
             swd_gen_clock_hz = hz;
+#if (DAP_JTAG != 0)
             jtag_gen_clock_hz = hz;
+#endif
         }
     }
     const uint32_t result = arm_command(request, response);
@@ -217,18 +241,20 @@ __attribute__((always_inline)) static inline uint32_t generated_command(const ui
             (void)swd_gen_ready();
         }
     }
+#if (DAP_JTAG != 0)
     if (((*request == ID_DAP_SWJ_Clock) || (*request == ID_DAP_JTAG_Configure) ||
          (*request == ID_DAP_TransferConfigure)) &&
         (DAP_Data.debug_port == DAP_PORT_JTAG)) {
         (void)jtag_gen_ready(jtag_gen_wire());
     }
+#endif
     return result;
 }
 #endif
 
 /** The checks both builds make, then the build's route: the generated one, or ARM's processing. */
 COMMAND_PATH uint32_t DAP_ProcessCommand(const uint8_t* request, uint8_t* response) {
-#ifdef GENERATED_WIRE
+#if defined(GENERATED_WIRE) && (DAP_JTAG != 0)
     jtag_gen_command = *request;
     if (cjtag_raw_pending &&
         ((*request == ID_DAP_JTAG_Sequence) || (*request == ID_DAP_Transfer) || (*request == ID_DAP_TransferBlock) ||
@@ -245,6 +271,7 @@ COMMAND_PATH uint32_t DAP_ProcessCommand(const uint8_t* request, uint8_t* respon
         response[1] = DAP_OK;
         return (3U << 16) | 2U;
     }
+#if (DAP_JTAG != 0)
     if (*request == ID_DAP_JTAG_Configure) {
         // Validate the whole chain before ARM's handler or either sweep watcher changes it.
         const uint32_t devices = request[1];
@@ -254,6 +281,7 @@ COMMAND_PATH uint32_t DAP_ProcessCommand(const uint8_t* request, uint8_t* respon
             return ((devices + 2U) << 16) | 2U;
         }
     }
+#endif
     if ((*request == ID_DAP_TransferBlock) &&
         ((DAP_Data.debug_port == DAP_PORT_SWD) || cJTAG_Connected())) {
         *response = *request;
@@ -322,6 +350,7 @@ COMMAND_PATH uint32_t DAP_ExecuteCommandSized(const uint8_t* request, uint32_t r
         if (result != 0U) {
             return result;
         }
+#ifndef SWD_ONLY
         if ((request[0] == ID_VENDOR_SPI || request[0] == ID_VENDOR_I2C) && packet_size >= PRO_BUS_RESPONSE_FIXED) {
             response[0] = request[0];
             response[1] = PRO_BUS_INVALID;
@@ -329,6 +358,7 @@ COMMAND_PATH uint32_t DAP_ExecuteCommandSized(const uint8_t* request, uint32_t r
             response[3] = 0U;
             return (request_length << 16U) | PRO_BUS_RESPONSE_FIXED;
         }
+#endif
         response[0] = ID_DAP_Invalid;
         return (request_length << 16U) | 1U;
     }

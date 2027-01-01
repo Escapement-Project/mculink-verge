@@ -40,6 +40,7 @@ from command_checks import (  # noqa: E402
     check_info,
     check_request_bounds,
     check_response_bounds,
+    check_swd_only,
     check_timestamp,
 )
 from descriptor_checks import check_serial, check_straps  # noqa: E402
@@ -109,6 +110,7 @@ def main() -> int:
     ap.add_argument("--packet-count", type=int,
                     help="the packet count the build asked for (REQUEST_SLOTS); the image's own when left out")
     ap.add_argument("--code-lab", action="store_true", help="check the optional vendor 0x88 code lab")
+    ap.add_argument("--swd-only", action="store_true", help="the image is an SWD_ONLY build")
     ap.add_argument("--core-clock-mhz", type=int, default=150, help="the main clock, src/core_clock.h")
     ap.add_argument("--stack-report", help="record executed-call SP minima as JSON; not a worst-case bound")
     args = ap.parse_args()
@@ -132,6 +134,56 @@ def main() -> int:
                   " leave the flag out to check the image as it was built")
         return 1
     args.packet_count = slots
+    if args.swd_only:
+        check_swd_only_image(c, args)
+    else:
+        check_whole_image(c, args)
+
+    print(f"{args.elf} with {args.core1}")
+    for n in c.notes:
+        print(f"  {n}")
+    for p in c.problems:
+        print(f"  FAIL  {p}")
+    if not c.problems:
+        print("  descriptors and serial are self-consistent")
+    if observer is not None:
+        observer.finish(args.stack_report, not c.problems)
+    return 1 if c.problems else 0
+
+
+def check_swd_only_image(c: Checker, args: argparse.Namespace) -> None:
+    """An SWD_ONLY build: the checks of what it keeps, and that it refuses the rest."""
+    slots = args.packet_count
+    check_allocator_trap(c, args.elf)
+    check_allocator_trap(c, args.core1)
+    check_core1_image(c, args.elf, args.core1, slots)
+    check_stacks(c, args.elf, args.core1)
+    check_sram_code(c, args.elf, "CPU 0 waits for work", ("wait_for_work", "vcom_ready"))
+    check_sram_code(c, args.elf, "CPU 0 runs a command's USB work",
+                    ("serve", "tud_vendor_rx_cb", "tud_vendor_tx_cb", "memcpy"),
+                    allow=("__NVIC_SystemReset", "vcom_configure"))
+    check_sram_code(c, args.core1, "CPU 1 waits for work", ("wait_for_mailbox",))
+    check_sram_code(c, args.core1, "CPU 1 runs a command's dispatch",
+                    ("serve", "DAP_ExecuteCommandSized", "execute_one", "DAP_ProcessCommand", "SWD_TransferBlock",
+                     "SWD_TransferCommand", "memcpy"),
+                    allow=("arm_command", "arm_DAP_ProcessCommand", "regenerate", "swd_sweep_connect"))
+    check_sram_code(c, args.core1, "CPU 1 generates SWD transfers", ("swd_gen_build",),
+                    allow=("memset", "__aeabi_memclr4"), calls=True)
+    check_clocks(c, args.elf, slots)
+    check_led(c, args.elf, slots)
+    check_response_bounds(c, args.core1, args.packet_size)
+    check_request_bounds(c, args.core1, args.packet_size)
+    check_hid_padding(c, args.core1, slots)
+    check_unconnected_block(c, args.core1)
+    check_core1_placement(c, args.core1)
+    check_image_boards(c, args.elf)
+    check_timestamp(c, args.core1)
+    check_swd_only(c, args.core1)
+    check_info(c, args.core1, args.packet_size, slots, swo=False, jtag=False)
+
+
+def check_whole_image(c: Checker, args: argparse.Namespace) -> None:
+    slots = args.packet_count
     check_allocator_trap(c, args.elf)
     check_allocator_trap(c, args.core1)
     swo = bool(config_value(args.config, "SWO_UART"))
@@ -218,17 +270,6 @@ def main() -> int:
     for image in (args.elf, args.core1):
         check_serial(c, image, bytes(range(1, 17)), args.prefix)
         check_serial(c, image, b"\xff" * 16, args.prefix, uniform=True)
-
-    print(f"{args.elf} with {args.core1}")
-    for n in c.notes:
-        print(f"  {n}")
-    for p in c.problems:
-        print(f"  FAIL  {p}")
-    if not c.problems:
-        print("  descriptors and serial are self-consistent")
-    if observer is not None:
-        observer.finish(args.stack_report, not c.problems)
-    return 1 if c.problems else 0
 
 
 def _read_at(elf: str, addr: int, size: int, section: str = ".text") -> bytes:

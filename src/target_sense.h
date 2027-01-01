@@ -17,6 +17,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef SWD_ONLY
+static inline void target_sense_init(void) {}
+#else
 /** Put the two sense pins in their modes: the divider's pin analog, the detect pin pulled up.
  *  At boot, so the pull-up has long settled by the time anything reads it. The converter itself
  *  stays off until a host asks for a reading, or a Pro with energy capture calibrates at boot. */
@@ -66,5 +69,7 @@ bool target_sense_detected(void);
 
 /** A vendor command's handler (src/dap_vendor.c): the reply's length. */
 uint32_t target_sense_command(const uint8_t* request, uint8_t* response);
+
+#endif
 
 #endif

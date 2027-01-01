@@ -9,10 +9,11 @@ An optimisation that holds under one compiler has been seen not to under the oth
 
 It runs in three stages, and the steps inside a stage run at once:
 
-1. The host checks and the image builds. With gcc's default image comes one more gcc image, with
-   CODE_LAB. A build fails if it compiles or links anything with unaligned access allowed.
+1. The host checks and the image builds. With gcc's default image come two more gcc images, one
+   with CODE_LAB and one SWD_ONLY. A build fails if it compiles or links anything with unaligned
+   access allowed.
 2. The checks on the built images:
-   - each image's `ninja check`, and tools/image.py alone for the extra gcc image: its checks
+   - each image's `ninja check`, and tools/image.py alone for the CODE_LAB image: its checks
      need the option, and nothing else in it differs;
    - each generated image's cJTAG and JTAG clocks against targets that answer by time, at every
      period up to 40 cycles and three longer ones, and all of its clocks the same way built for
@@ -75,8 +76,8 @@ HOST_CHECKS = (
     (GENERATOR_CHECK, ["uv", "run", "tools/gen_host.py"]),
 )
 IMAGES = [(toolchain, codegen) for toolchain in ("gcc", "clang") for codegen in (False, True)]
-# Built as gcc's default image with one option on, and image-checked only.
-VARIANTS = (("lab", ("-DCODE_LAB=ON",)),)
+# Built as gcc's default image with one option on, and the target that checks it.
+VARIANTS = (("lab", ("-DCODE_LAB=ON",), "check_image"), ("swd", ("-DSWD_ONLY=ON",), "check"))
 TIMED_WIRES = ("cjtag", "cjtag2", "cjtag5", "cjtag6", "jtag", "raw")
 
 
@@ -117,8 +118,8 @@ def unaligned_access_allowed(directory: str) -> list[str]:
 
 
 def build_image(
-    toolchain: str, codegen: bool, jobs: int, cycles_jobs: int, variant: tuple[str, tuple[str, ...]] | None = None
-) -> tuple[str, bool, str, float, str | None, str, bool, str | None]:
+    toolchain: str, codegen: bool, jobs: int, cycles_jobs: int, variant: tuple[str, tuple[str, ...], str] | None = None
+) -> tuple[str, bool, str, float, str | None, str, bool, tuple[str, tuple[str, ...], str] | None]:
     called = f"{toolchain}-{variant[0]}" if variant else name(toolchain, codegen)
     directory = os.path.join(BUILD, called)
     flag = "ON" if codegen else "OFF"
@@ -142,7 +143,7 @@ def build_image(
             ok = False
             output += "built with unaligned access allowed: " + ", ".join(allowed) + "\n"
     return (f"build {called}", ok, output, time.monotonic() - started,
-            directory if ok else None, toolchain, codegen, variant[0] if variant else None)
+            directory if ok else None, toolchain, codegen, variant)
 
 
 def main() -> int:
@@ -214,7 +215,7 @@ def main() -> int:
             if label is None:
                 label, ok, output, seconds, directory, toolchain, codegen, variant = result
                 if directory is not None and variant is not None:
-                    built_variants.append((f"{toolchain}-{variant}", directory))
+                    built_variants.append((f"{toolchain}-{variant[0]}", directory, variant[2]))
                 elif directory is not None:
                     built.append((toolchain, codegen, directory))
             else:
@@ -223,8 +224,8 @@ def main() -> int:
 
     image_checks = [(f"emulator gate {name(toolchain, codegen)}", ["ninja", "-C", directory, "check"])
                     for toolchain, codegen, directory in built]
-    image_checks += [(f"image checks {called}", ["ninja", "-C", directory, "check_image"])
-                     for called, directory in built_variants]
+    image_checks += [(f"image checks {called}", ["ninja", "-C", directory, target])
+                     for called, directory, target in built_variants]
     timed_images = [(toolchain, directory) for toolchain, codegen, directory in built if codegen]
     timed_checks = []
     if pool_all_wires and timed_images:
