@@ -107,7 +107,12 @@ static bool serve_one(void) {
         for (;;) {
         }
     }
-    pads_bank0_hw->io[POWER_BUTTON_PIN] = PADS_BANK0_GPIO0_OD_BITS; // nothing else would let go of it
+    // Nothing else would let go of what a power cycle holds, or end it.
+    pads_bank0_hw->io[POWER_BUTTON_PIN] = PADS_BANK0_GPIO0_OD_BITS;
+    pads_bank0_hw->io[target_wires[0].reset] = PADS_BANK0_GPIO0_OD_BITS;
+    if (power_cycle_runs(probe.power_cycle)) {
+        probe.power_cycle = POWER_CYCLE_STOPPED;
+    }
     probe.core1.cfsr = m33_hw->cfsr;
     probe.core1.hfsr = m33_hw->hfsr;
     probe.core1.bfar = m33_hw->bfar;

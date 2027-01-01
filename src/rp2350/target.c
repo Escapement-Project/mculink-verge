@@ -156,8 +156,10 @@ uint32_t target_selected;
 static const struct per_target dap_per_target[] = {PER_TARGET(DAP_Data), PER_TARGET(gen_owner), PER_TARGET_END};
 static const struct per_target* const tables[] = {dap_per_target, swd_gen_per_target, swd_sweep_per_target};
 
-/** The state of the targets the command code isn't on. */
-static uint8_t state[TARGETS][1024];
+/** The sets of state, but for the one in use. */
+#define OWN_STATE TARGETS
+static uint8_t state[TARGETS + 1U][1024];
+static uint32_t state_in_use;
 
 /** Copies what the tables name to `to`, or from it. */
 static void copy_state(uint8_t* saved, bool save) {
@@ -184,21 +186,32 @@ static void take_wires(uint32_t t) {
 void target_state_init(void) {
     take_wires(0U);
     DAP_Setup();
-    for (uint32_t t = 0U; t < TARGETS; t++) {
-        swd_gen_swclk = target_wires[t].swclk;
-        swd_gen_swdio = target_wires[t].swdio;
-        swd_gen_base = SWD_GEN_ARENAS + (t * SWD_GEN_SIZE);
-        copy_state(state[t], true);
+    for (uint32_t i = 0U; i < count_of(state); i++) {
+        struct target_wires const* const w = &target_wires[i == OWN_STATE ? 0U : i];
+        swd_gen_swclk = w->swclk;
+        swd_gen_swdio = w->swdio;
+        swd_gen_base = SWD_GEN_ARENAS + (i * SWD_GEN_SIZE);
+        copy_state(state[i], true);
     }
     copy_state(state[0], false);
 }
 
-void target_select(uint32_t t) {
-    if (t != target_selected) {
-        copy_state(state[target_selected], true);
-        copy_state(state[t], false);
+static void use_state(uint32_t i, uint32_t t) {
+    if (i != state_in_use) {
+        copy_state(state[state_in_use], true);
+        copy_state(state[i], false);
+        state_in_use = i;
         take_wires(t);
     }
+}
+
+void target_select_own(void) {
+    target_select(0U); // ends a computer's session, if it is over
+    use_state(OWN_STATE, 0U);
+}
+
+void target_select(uint32_t t) {
+    use_state(t, t);
     if (probe.let_go[t]) {
         // Cleared before the session ends, so that wires let go of from here on end the next one.
         probe.let_go[t] = false;

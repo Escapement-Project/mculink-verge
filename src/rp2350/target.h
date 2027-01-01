@@ -29,12 +29,16 @@ void target_let_go(uint32_t t);
  *  configured and awake, and gives a target that has both its console back. */
 void target_watch(bool usb);
 
-/** Core 1, before the first command: a set of state for each target, as the command code starts with. */
+/** Core 1, before the first command: the sets of state, as the command code starts with. Each target has
+ *  one, and the probe's own session on target 1 another. */
 void target_state_init(void);
 /** Core 1: the command code works on target `t` from here on. Ends the session first if core 0 has let
  *  go of its wires since. */
 void target_select(uint32_t t);
 extern uint32_t target_selected;
+/** Core 1: the same for target 1, but with the probe's own set of state, so that neither its settings nor
+ *  a computer's reach the other. */
+void target_select_own(void);
 
 /** Core 1, for the target selected, called through src/rp2350/DAP_config.h and src/dap_dispatch.c. */
 

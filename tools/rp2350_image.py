@@ -685,7 +685,7 @@ def cycle_power(bench: Bench, erase: bool, turns: int = 40_000) -> int:
     raise AssertionError("the power cycle never ended")
 
 
-DONE, NOT_CUT, NOT_BACK, NOT_ERASED = 5, 6, 7, 8  # src/rp2350/power_cycle.h
+DONE, NOT_CUT, NOT_BACK, NOT_ERASED, STOPPED = 5, 6, 7, 8, 9  # src/rp2350/power_cycle.h
 
 
 def check_power_cycle(elf: str) -> str:
@@ -715,6 +715,8 @@ def check_power_cycle(elf: str) -> str:
     assert host.attach(0, 10_000_000) == DPIDR[0], "no session afterwards"
     host.power_up(0)
     assert host.read(0, 0x2000_0000, 3) == [1, 2, 3]
+    chip.board(POWER[1], 1)
+    assert host.attach(1, 10_000_000) == DPIDR[1], "no session on target 2 afterwards"
     bench.finish()
 
     bench = Bench(elf)
@@ -738,6 +740,8 @@ def check_power_cycle(elf: str) -> str:
     assert bench.host.control(0x40, 5) == b""
     bench.chip.run(10)
     assert bench.chip.pins.drives(BUTTON) is None, "the button stays pressed once core 1 has stopped"
+    assert bench.drives(0) == [CONSOLE_TX[0]], f"GPIO{bench.drives(0)} driven once core 1 has stopped"
+    assert bench.host.control(0xC0, 6, 0, 0, 1)[0] == STOPPED
 
     bench = Bench(elf, targets=1)
     bench.host.connect()
@@ -780,6 +784,53 @@ def check_power_erase(elf: str) -> str:
     assert bench.power.cuts == 1, "let go of the button before the power controller restarted"
     bench.finish()
     return "erased, and tried again where that failed"
+
+
+def check_erase_apart(elf: str) -> str:
+    """An erase and the debuggers around it leave each other alone."""
+    bench = Bench(elf)
+    chip, host, dp = bench.chip, bench.host, bench.dp[0]
+    host.connect()
+
+    def reads() -> tuple[int, int]:
+        """The clocks that ten reads take, and the cycles."""
+        assert host.identify(0)[0] == 1
+        edges, cycles = dp.edges, chip.cycle
+        assert host.transfer(0, [(2, None)] * 10)[0] == 1
+        return dp.edges - edges, chip.cycle - cycles
+
+    assert host.attach(0, 10_000_000) == DPIDR[0]
+    host.ask(0, b"\x04\x00\x10\x00\x00\x00")
+    before = reads()
+    assert cycle_power(bench, erase=True) == DONE
+    chip.wait(6000)
+    assert host.ask(0, b"\x02\x01") == [b"\x02\x01"]
+    after = reads()
+    assert after[0] == before[0] and abs(after[1] - before[1]) < before[1] / 10, f"ten reads took {before} clocks and cycles, and {after} after the erase"
+    host.ask(0, b"\x13\x01")  # a turnaround of two clocks, which this target doesn't have
+    dp.power_up_reads = 3
+    dp.erases.clear()
+    assert cycle_power(bench, erase=True) == DONE and dp.erases == ["erase", "hard reset", "release"], f"erased with a debugger's settings: {dp.erases}"
+    bench.finish()
+
+    # The computer goes in the middle of an erase. That is no lost power, and no reason for another cut.
+    for gone in ("asleep", "reset"):
+        bench = Bench(elf)
+        chip, host, dp = bench.chip, bench.host, bench.dp[0]
+        host.connect()
+        assert host.control(0x40, 6, 1) == b""
+        chip.run_until(lambda: dp.erases, "an erase")
+        if gone == "asleep":
+            chip.suspend()
+            chip.wait(600_000)
+            chip.resume()
+        else:
+            host.connect()
+        chip.run(200)
+        chip.run_until(lambda: host.control(0xC0, 6, 0, 0, 1)[0] >= DONE, "the end of the power cycle", 4000)
+        assert bench.power.cuts == 1, f"{bench.power.cuts} cuts, with the computer {gone}"
+        bench.finish()
+    return "settings kept, and one cut"
 
 
 def check_fault(elf: str) -> str:

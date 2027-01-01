@@ -26,6 +26,7 @@ enum power_cycle {
     POWER_CYCLE_NOT_CUT,  // the power never went
     POWER_CYCLE_NOT_BACK, // it went, and stayed away
     POWER_CYCLE_NOT_ERASED,
+    POWER_CYCLE_STOPPED, // core 1 has, and only a restart of the probe helps
 };
 
 static inline bool power_cycle_runs(enum power_cycle state) {

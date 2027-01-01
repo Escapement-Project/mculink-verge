@@ -56,6 +56,8 @@ class SwDp:
         self.memory: dict[int, int] = {}
         self.stuck = False  # every AP access answers WAIT
         self.dead = False  # without power, or in reset
+        self.power_up_reads = 0  # how many reads of CTRL/STAT come before the power-up's acknowledge
+        self._asked = 0
         self.erasing = 0  # how many more reads of ERASEALLSTATUS find it busy
         self.erase_fails = 0  # how many erases end in an error
         self.erase_status = 0
@@ -72,6 +74,10 @@ class SwDp:
     def _reset(self) -> None:
         self.ctrl = self.select = self.tar = self.posted = 0
         self.csw = 0
+        self._line_reset()
+
+    def _line_reset(self) -> None:
+        """Leaves the registers, as ADIv5 has it."""
         self.state = "idle"
         self.bits: list[int] = []
 
@@ -92,7 +98,7 @@ class SwDp:
             return
         self._ones = self._ones + 1 if driven and wire else 0
         if self._ones >= 50:  # a line reset, until the line goes low
-            self._reset()
+            self._line_reset()
             out = None
         else:
             out = getattr(self, "_" + self.state)(wire, driven)
@@ -147,7 +153,10 @@ class SwDp:
 
     def _read(self) -> int:
         if not self.ap:
-            return {0x0: self.dpidr, 0x4: self.ctrl | (self.ctrl & 0x5000_0000) << 1, 0x8: 0, 0xC: self.posted}[self.address]
+            if self.address == 0x4:
+                self._asked += 1
+                return self.ctrl | ((self.ctrl & 0x5000_0000) << 1 if self._asked > self.power_up_reads else 0)
+            return {0x0: self.dpidr, 0x8: 0, 0xC: self.posted}[self.address]
         before = self.posted
         register = self.select & 0xF0 | self.address
         if self.select >> 24 == 2:
@@ -163,6 +172,8 @@ class SwDp:
     def _write(self, word: int) -> None:
         if not self.ap:
             if self.address == 0x4:
+                if not self.ctrl & 0x5000_0000:
+                    self._asked = 0
                 self.ctrl = word
             elif self.address == 0x8:
                 self.select = word

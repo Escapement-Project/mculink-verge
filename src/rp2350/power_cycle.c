@@ -37,6 +37,8 @@ enum { ERASE_READY_TO_RESET = 1, ERASE_BUSY = 2 };
 /** The debug port answers within 5 ms of the chip's reset. */
 #define ANSWER_US 50000U
 #define ERASE_US 10000000U
+/** For a supply that is off to fall. */
+#define FADE_US 20000U
 #define ATTEMPTS 3U
 
 /** Runs a command as if a computer had sent it. */
@@ -75,20 +77,24 @@ static bool identify(void) {
     return read(DP_READ_DPIDR, &dpidr);
 }
 
-/** Selects the control access port, as soon as the debug port answers. False if it doesn't, or if
- *  that isn't what it finds. */
+/** Turns the debug port on and selects the control access port. False if nothing answers yet, or if it
+ *  finds some other port. */
+static bool find_ctrl_ap(void) {
+    uint32_t idr;
+    uint32_t stat;
+    return identify() && write(DP_WRITE_ABORT, 0x1EU) && write(DP_WRITE_CTRL, 0x50000000U) && read(DP_READ_STAT, &stat) &&
+           ((stat >> 28U) == 0xFU) && write(DP_WRITE_SELECT, CTRL_AP | 0xF0U) && read(AP_READ_IDR, &idr) && (idr == CTRL_AP_IDR) &&
+           write(DP_WRITE_SELECT, CTRL_AP);
+}
+
 static bool reach_ctrl_ap(void) {
     uint32_t const start = time_us_32();
-    while (!identify()) {
+    while (!find_ctrl_ap()) {
         if (probe.let_go[0] || ((time_us_32() - start) >= ANSWER_US)) {
             return false;
         }
     }
-    uint32_t idr;
-    uint32_t stat;
-    return write(DP_WRITE_ABORT, 0x1EU) && write(DP_WRITE_CTRL, 0x50000000U) && read(DP_READ_STAT, &stat) &&
-           ((stat >> 28U) == 0xFU) && write(DP_WRITE_SELECT, CTRL_AP | 0xF0U) && read(AP_READ_IDR, &idr) && (idr == CTRL_AP_IDR) &&
-           write(DP_WRITE_SELECT, CTRL_AP);
+    return true;
 }
 
 static bool erase_all(void) {
@@ -105,7 +111,10 @@ static bool erase_all(void) {
         } while (status == ERASE_BUSY);
         // An erase that failed wants a pin reset before the next.
         bool const erased = status == ERASE_READY_TO_RESET;
-        if (!write(AP_WRITE_RESET, erased ? RESET_HARD : RESET_PIN) || !reach_ctrl_ap() || !write(AP_WRITE_RESET, RESET_RELEASE)) {
+        if (!write(AP_WRITE_RESET, erased ? RESET_HARD : RESET_PIN)) {
+            return false;
+        }
+        if (!write(AP_WRITE_RESET, RESET_RELEASE) && !(reach_ctrl_ap() && write(AP_WRITE_RESET, RESET_RELEASE))) {
             return false;
         }
         if (erased) {
@@ -115,7 +124,7 @@ static bool erase_all(void) {
     return false;
 }
 
-/** erase_all in a session of its own, at a clock that needs no measured latency. */
+/** erase_all in the probe's own session, at a clock that needs no measured latency. */
 static bool erase_target_1(void) {
     alignas(4) static uint8_t const connect[] = {ID_DAP_Connect, DAP_PORT_SWD};
     alignas(4) static uint8_t const clock[] = {ID_DAP_SWJ_Clock, 0x40, 0x42, 0x0F, 0x00}; // 1 MHz
@@ -123,17 +132,15 @@ static bool erase_target_1(void) {
     alignas(4) static uint8_t const disconnect[] = {ID_DAP_Disconnect};
     alignas(4) uint8_t response[DAP_PACKET_SIZE];
 
-    target_select(0U);
+    target_select_own();
     execute(connect, sizeof connect, response);
     if (response[1] != DAP_PORT_SWD) {
         return false;
     }
     execute(clock, sizeof clock, response);
     execute(configure, sizeof configure, response);
-    bool const automatic = swd_sweep_automatic;
     swd_sweep_automatic = false; // it would measure at each read that a starting chip doesn't answer
     bool const erased = erase_all();
-    swd_sweep_automatic = automatic;
     execute(disconnect, sizeof disconnect, response);
     return erased;
 }
@@ -151,10 +158,12 @@ static enum power_cycle run(bool erase) {
         if (erase_target_1()) {
             return POWER_CYCLE_DONE;
         }
-        if (!probe.let_go[0]) {
+        // Was the program quicker, and is the power gone again? The session's own wires could have held the
+        // power pin up, and they are let go now.
+        busy_wait_us_32(FADE_US);
+        if (target_powered(0U)) {
             break;
         }
-        // The program was quicker, and the power is gone again.
     }
     return POWER_CYCLE_NOT_ERASED;
 }
