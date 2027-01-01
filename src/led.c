@@ -7,6 +7,7 @@
 #include "fsl_iocon.h"
 
 #include "board_pins.h"
+#include "led_fade.h"
 #include "tusb.h"
 
 /** Timer counts in one PWM period, at a 1 MHz count: 488 Hz, well clear of visible flicker.
@@ -22,23 +23,12 @@
  * Each timer takes its level from a shadow register as it wraps. The darkest levels are a count or
  * two, and a level written straight into the match register after the count had passed it would
  * miss its match and leave the LED fully lit for that period. */
-#define LED_FULL LED_PERIOD
-
-/** Lightness runs 0 to this, in even steps of L*. */
-#define LED_LIGHT 255U
+static_assert(LED_FULL == LED_PERIOD);
 
 /** One FUNC ramp, as a shift of the tick: 512 ticks, 1.05 s. The JTAG triangle takes two. */
 #define LED_RAMP_SHIFT 9U
 
-/** One breath, as a shift of the tick: 2048 ticks, about four seconds. Twice the JTAG triangle,
- *  so the status LED's heartbeat is not mistaken for it. */
-#define LED_BREATH_SHIFT 11U
-
 static_assert((LED_RAMP_SHIFT >= 9U) && (LED_BREATH_SHIFT >= 9U), "a ramp has 256 steps of at least a tick");
-
-/** How long a flicker inverts an LED, then how long it leaves it alone before activity can invert
- *  it again: 32 ticks, 65 ms each. Steady traffic flickers at 7.6 Hz. */
-#define LED_FLICKER_TICKS 32U
 
 /** The Pro's LEDs on port 1, schematic page 4. */
 #define LED_PRO_PORT 1U
@@ -57,66 +47,9 @@ static uint32_t led_ticks;
 /** The PWM level for each lightness, filled by led_init. */
 static uint16_t led_levels[LED_LIGHT + 1U];
 
-typedef struct {
-    uint8_t left;  // ticks of the flicker and the pause after it still to run
-    bool again;    // activity during the pause, which starts the next flicker
-} flicker_t;
-
 static flicker_t status_flicker;
 static flicker_t swo_flicker;
 static flicker_t vcom_flicker;
-
-/** CIE 1976 L*, 0 to 100 as lightness 0 to LED_LIGHT, to a PWM level. Luminance is
- *  ((L* + 16) / 116)^3, or L* / 903.3 at L* 8 and below. */
-static uint32_t lightness_level(uint32_t lightness) {
-    if (lightness * 100U <= 8U * LED_LIGHT) {
-        uint32_t const scale = LED_LIGHT * 9033U;
-        return ((lightness * 1000U * LED_FULL) + (scale / 2U)) / scale;
-    }
-    uint64_t const x = (lightness * 100U) + (16U * LED_LIGHT);
-    uint64_t const scale = (uint64_t)116U * LED_LIGHT * 116U * LED_LIGHT * 116U * LED_LIGHT;
-    return (uint32_t)(((x * x * x * LED_FULL) + (scale / 2U)) / scale);
-}
-
-/** Dark to light and back, starting dark: 2^shift ticks a round. */
-static uint32_t triangle(uint32_t now, uint32_t shift) {
-    uint32_t const half = 1U << (shift - 1U);
-    uint32_t phase = now & ((half << 1) - 1U);
-    if (phase >= half) {
-        phase = (half << 1) - 1U - phase;
-    }
-    return phase >> (shift - 9U);
-}
-
-/** Take a flag another context sets. */
-static bool take(volatile uint8_t* flag) {
-    if (*flag == 0U) {
-        return false;
-    }
-    *flag = 0U;
-    return true;
-}
-
-/** `lightness`, inverted while a flicker runs. Activity starts one, unless one is already
- *  inverting: then it is the same burst. Activity in the pause after it starts the next once the
- *  pause is over, so a lone burst flickers once and steady traffic at an even rate. */
-static uint32_t flicker(flicker_t* f, bool active, uint32_t lightness) {
-    if (active && (f->left <= LED_FLICKER_TICKS)) {
-        f->again = true;
-    }
-    if ((f->left == 0U) && f->again) {
-        f->left = 2U * LED_FLICKER_TICKS;
-        f->again = false;
-    }
-    bool const inverted = f->left > LED_FLICKER_TICKS;
-    if (f->left != 0U) {
-        f->left--;
-    }
-    if (!inverted) {
-        return lightness;
-    }
-    return (lightness > (LED_LIGHT / 2U)) ? 0U : LED_LIGHT;
-}
 
 /** A switched LED: lit is a low pin. */
 static void led_switch(uint32_t pin, uint32_t lightness) {

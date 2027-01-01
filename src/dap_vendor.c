@@ -12,11 +12,10 @@
 #include "DAP_config.h"
 
 #include "DAP.h"
-#include "board_pins.h"
+#include "board_straps.h"
 #include "byte_io.h"
 #include "cjtag.h"
 #include "dap_dispatch.h"
-#include "dap_shared.h"
 #include "dap_vendor.h"
 #include "dio.h"
 #ifdef CODE_LAB
@@ -86,8 +85,8 @@
 /// The id, the magic, the version, the flags, the length, the board, the old formats and extended
 /// capabilities, around the build string. A v1 HID report holds 64 bytes.
 #define CJTAG_INFO_FIXED 22U
-static_assert(CJTAG_INFO_FIXED + sizeof(FIRMWARE_VERSION) - 1U <= DAP_SHARED_HID_REPORT_SIZE,
-               "the build string pushes vendor 0x82's last fields out of a HID report");
+static_assert(CJTAG_INFO_FIXED + sizeof(FIRMWARE_VERSION) - 1U <= 64U,
+               "the build string pushes vendor 0x82's last fields out of a HID report or a full-speed packet");
 
 // Bit 0, OScan1 implemented, and bit 4, vendor 0x83 mode 2 taken, are clear from format 7: see
 // above. Reuse neither.
@@ -152,14 +151,14 @@ static uint32_t info_command(const uint8_t* request, uint8_t* response) {
     for (uint32_t i = 0U; i < 4U; i++) {
         *out++ = 0U;
     }
-    uint32_t const extended = (dap_shared.energy_available
+    uint32_t const extended = (energy_monitor_present()
                                    ? CJTAG_EXT_CAP_ENERGY | CJTAG_EXT_CAP_ENERGY_CALIBRATED |
                                          CJTAG_EXT_CAP_ENERGY_ACCUMULATED | CJTAG_EXT_CAP_MARKS |
                                          CJTAG_EXT_CAP_CAPTURE_ID | CJTAG_EXT_CAP_ENERGY_RANGES
                                    : 0U) |
                               (pro_bus_available() ? CJTAG_EXT_CAP_SPI | CJTAG_EXT_CAP_I2C : 0U) |
                               (dio_available() ? CJTAG_EXT_CAP_DIO_AUX : 0U) |
-                              ((dio_available() && !dap_shared.energy_available) ? CJTAG_EXT_CAP_DIO_STREAM : 0U);
+                              ((dio_available() && !energy_monitor_present()) ? CJTAG_EXT_CAP_DIO_STREAM : 0U);
     out = put_u32_le(out, extended);
 #if (DAP_JTAG != 0)
     out = put_u32_le(out, (board_kind != BOARD_KIND_ON_BOARD) ? CJTAG_FORMATS : 0U);

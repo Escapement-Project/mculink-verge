@@ -17,6 +17,10 @@
 /** An MCU-Link built into an evaluation board. */
 #define BOARD_KIND_ON_BOARD 2U
 
+/** CPU 1: which board this is. On an MCU-Link, as CPU 0 read it, copied from dap_shared by
+ *  board_debug_pins_init. */
+extern uint8_t board_kind;
+
 /** A jumper fitted, each turning one function off as stock honours it. Stock
  *  removes a jumpered VCOM from the configuration rather than leave an interface that does
  *  nothing, and so does this firmware. */

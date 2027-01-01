@@ -67,10 +67,6 @@
 #define LED1_PORT 0U
 #define LED1_PIN 5U
 
-/** CPU 1: which board this is (board_straps.h), as CPU 0 read it, copied from dap_shared by
- *  board_debug_pins_init. */
-extern uint8_t board_kind;
-
 /** CPU 0: start the clocks the peripherals here depend on.
  *
  * Kept out of line, like the other two things that run once at boot and bring a peripheral up.

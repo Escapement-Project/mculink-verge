@@ -6,7 +6,6 @@
 #include "DAP.h"
 #include "byte_io.h"
 #include "cjtag.h"
-#include "dap_shared.h"
 #include "energy_monitor.h"
 #include "gen.h"
 #include "swd_connect.h"
@@ -107,7 +106,7 @@ static bool unsure_latency(void) {
     if (!swd_gen_ready()) {
         return false;
     }
-    if (dap_shared.energy_available && swd_gen_info.masked) {
+    if (energy_monitor_present() && swd_gen_info.masked) {
         return true;
     }
     const int32_t latency = (int32_t)swd_gen_latency;
