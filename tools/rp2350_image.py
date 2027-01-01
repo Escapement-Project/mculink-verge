@@ -503,19 +503,27 @@ def check_power(elf: str) -> str:
 
 
 def check_late_power(elf: str) -> str:
-    """DAP_Connect waits for target 2's supply, and the session it opens lasts. One whose computer goes
+    """DAP_Connect waits for target 2's supply, but not for ever, and the session it opens lasts. One whose computer goes
     during the wait opens nothing."""
     connect = b"\x02\x01"
     bench = Bench(elf, powered=(0,))
     chip, host = bench.chip, bench.host
     host.connect()
     assert host.give(2, connect)
-    chip.run(60)
+    chip.wait(400_000)  # target 1's program takes its time over target 2's supply
     assert host.take(2) is None, "answered before the power came"
     chip.board(POWER[1], 1)
     assert chip.run_until(lambda: host.take(2), "DAP_Connect's reply") == connect
     assert host.identify(1) == (1, [DPIDR[1]], 1), "the session has ended already"
     bench.finish()
+
+    for target, longest in ((0, 100_000), (1, 700_000)):
+        bench = Bench(elf, powered=(1 - target,))
+        bench.host.connect()
+        assert bench.host.give(1 + target, connect)
+        bench.chip.wait(longest)
+        assert bench.host.take(1 + target) == b"\x02\x00", f"target {target + 1} without power: still waiting after {longest} us"
+        bench.finish()
 
     bench = Bench(elf, powered=(0,))
     chip, host = bench.chip, bench.host

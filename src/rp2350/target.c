@@ -39,8 +39,6 @@ uint8_t board_kind = BOARD_KIND_RP2350;
 #define PAD_CONSOLE_TX DRIVE_MA(4MA)
 #define PAD_CONSOLE_RX (PADS_BANK0_GPIO0_IE_BITS | PADS_BANK0_GPIO0_SCHMITT_BITS | PADS_BANK0_GPIO0_OD_BITS | PADS_BANK0_GPIO0_PUE_BITS)
 
-/** How long a session waits for its target's power. */
-#define POWER_WAIT_US 50000U
 /** From target 2's reset going high to its debug port answering. */
 #define START_WAIT_US 5000U
 
@@ -214,7 +212,7 @@ bool target_ready(void) {
     uint32_t const t = target_selected;
     uint32_t const start = time_us_32();
     while (!probe.usable[t] && !probe.let_go[t]) {
-        if ((time_us_32() - start) >= POWER_WAIT_US) {
+        if ((time_us_32() - start) >= (target_wires[t].power_wait_ms * 1000U)) {
             return false;
         }
     }

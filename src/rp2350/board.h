@@ -32,11 +32,12 @@ struct target_wires {
     uint8_t console_rx;
     uint8_t uart;
     bool reset_high; // driven high for a session, rather than low or let go
+    uint16_t power_wait_ms; // how long a session waits for the target's power
 };
 
 static constexpr struct target_wires target_wires[TARGETS] = {
-    {.swclk = 2, .swdio = 3, .reset = 1, .power = 6, .console_tx = 4, .console_rx = 5, .uart = 1, .reset_high = false},
-    {.swclk = 10, .swdio = 11, .reset = 9, .power = 14, .console_tx = 12, .console_rx = 13, .uart = 0, .reset_high = true},
+    {.swclk = 2, .swdio = 3, .reset = 1, .power = 6, .console_tx = 4, .console_rx = 5, .uart = 1, .reset_high = false, .power_wait_ms = 50},
+    {.swclk = 10, .swdio = 11, .reset = 9, .power = 14, .console_tx = 12, .console_rx = 13, .uart = 0, .reset_high = true, .power_wait_ms = 500},
 };
 
 #define LED_PIN 25U

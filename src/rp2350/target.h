@@ -37,8 +37,8 @@ extern uint32_t target_selected;
 
 /** Core 1, for the target selected, called through src/rp2350/DAP_config.h and src/dap_dispatch.c. */
 
-/** Whether a session can start. Waits a moment for the target's power: target 2's supply can come on a
- *  little later than target 1's. */
+/** Whether a session can start. Waits a moment for the target's power: target 1's program turns on target
+ *  2's supply, and takes its time. */
 bool target_ready(void);
 /** Drives SWCLK and SWDIO high, and target 2's reset. */
 void target_attach(void);

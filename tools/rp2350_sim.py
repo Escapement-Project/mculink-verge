@@ -363,6 +363,13 @@ class Chip:
                 core.run(400)
             self.on_turn()
 
+    def wait(self, microseconds: int) -> None:
+        """Runs for about this long by the chip's timer, moving it on faster than the cores run."""
+        end = self.microseconds + microseconds
+        while self.microseconds < end:
+            self.microseconds += min(100, microseconds // 50)
+            self.run()
+
     def run_until(self, condition, what: str, turns: int = 40_000):
         for _ in range(turns):
             value = condition()
