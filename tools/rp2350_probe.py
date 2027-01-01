@@ -33,6 +33,7 @@ OUTCOMES = {
     6: "the power never went: the board's power controller didn't act on its button",
     7: "the power went and didn't come back",
     8: "the power came back, but target 1 couldn't be erased",
+    9: "the probe stopped in the middle of it: restart it",
 }
 
 
@@ -53,9 +54,12 @@ def power_cycle(device, erase: bool, pause: float = 0.5, limit: float = 90) -> s
 
 def reset(target: dap.Probe) -> None:
     low, high = bytes([dap.DAP_SWJ_PINS, 0, 0x80, 0, 0, 0, 0]), bytes([dap.DAP_SWJ_PINS, 0x80, 0x80, 0, 0, 0, 0])
-    target.command(low)
-    time.sleep(0.01)
-    target.command(high)
+    target.drain()  # a debugger that stopped early can leave replies behind
+    try:
+        target.command(low)
+        time.sleep(0.01)
+    finally:
+        target.command(high)
 
 
 def main() -> int:
